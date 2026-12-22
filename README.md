@@ -116,7 +116,7 @@ La logique existante (chat, vision, figures, maths, PRO) n'est pas modifiée.
   indices, puissances, fractions à **barre horizontale**, racines, intégrales,
   matrices, symboles (≤ ≥ ≠ ± × ÷ √ π ∫)… rendus dans les réponses
   (inline `$…$`, `\(…\)` et display `$$…$$`, `\[…\]`). Le site
-  **automatiche les délimiteurs** quand le modèle oublie de les écrire :
+  ** automatise les délimiteurs** quand le modèle oublie de les écrire :
   `\frac{1}{2}` nu → fraction à barre horizontale, `x^2` / `x_1` en clair →
   puissance / indice, `√9` → radical avec barre, `17/20` → `\frac{17}{20}`,
   `\left( … \right)` appariés — sans toucher aux prix (`$10`), aux dates
