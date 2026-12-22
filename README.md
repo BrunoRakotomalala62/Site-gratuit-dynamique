@@ -112,11 +112,22 @@ La logique existante (chat, vision, figures, maths, PRO) n'est pas modifiée.
   o1/o3, claude-*, gemini-*, deepseek-*, llama, grok, qwen, mixtral) ont été
   **retirés** : ils ne faisaient pas tourner le modèle annoncé. Les modèles
   **PRO** (`gpt-5.6-terra`, `gpt-4o`) sont signalés 🔒.
-- 📐 **Notation mathématique (KaTeX)** : indices, puissances, fractions à
-  barre horizontale, racines, intégrales, matrices… rendus dans les réponses
-  (inline `$…$`, `\(…\)` et display `$$…$$`, `\[…\]`). Le site normalise
-  aussi les commandes, délimiteurs et symboles LaTeX que Mercury 3 renvoie
-  parfois avec des backslashes doublés.
+- 📐 **Notation mathématique (KaTeX) — rendu garanti dans les réponses** :
+  indices, puissances, fractions à **barre horizontale**, racines, intégrales,
+  matrices, symboles (≤ ≥ ≠ ± × ÷ √ π ∫)… rendus dans les réponses
+  (inline `$…$`, `\(…\)` et display `$$…$$`, `\[…\]`). Le site
+  **automatiche les délimiteurs** quand le modèle oublie de les écrire :
+  `\frac{1}{2}` nu → fraction à barre horizontale, `x^2` / `x_1` en clair →
+  puissance / indice, `√9` → radical avec barre, `17/20` → `\frac{17}{20}`,
+  `\left( … \right)` appariés — sans toucher aux prix (`$10`), aux dates
+  (`12/05/2026`), aux années (`2025/2026`), aux identifiants (`file_name`)
+  ni au code entre backticks ` `. Les exposants/indices Unicode (`km²`, `n₀`, `x⁻¹`)
+  deviennent de vrais `<sup>/<sub>`, les formules sont échappées en HTML
+  (`x<10` ne casse pas l'affichage) et **tous les modèles** reçoivent la
+  consigne LaTeX (délimiteurs, `\frac`, `^{2}`, `_{1}`) sur toute question
+  mathématique — y compris le modèle gratuit historique, qui ne l'appliquait
+  pas avant. Le site normalise aussi les backslashes doublés que Mercury 3
+  renvoie parfois. Tests : `node test-figures.js` et `node test-math.js`.
 - 📎 **Pièces jointes** : jusqu'à **4 images** par message — le bouton
   trombone est un `<label>` natif (le navigateur ouvre directement le
   sélecteur de fichiers, zéro JS : fiable sur tous les navigateurs, Safari/iOS

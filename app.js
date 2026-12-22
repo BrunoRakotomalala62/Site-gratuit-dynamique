@@ -266,7 +266,37 @@ function renderInline(text) {
   s = s.replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
   // code inline
   s = s.replace(/`([^`\n]+)`/g, "<code class='inline'>$1</code>");
+
+  // AJOUT — exposants/indices Unicode (x², n₀, x⁻¹…) : vrais <sup>/<sub>
+  // pour un rendu net et uniforme, y compris dans les réponses qui n'utilisent
+  // pas LaTeX. Les segments <code> sont préservés (un « x^2 » en code reste).
+  s = unicodeSupSubToHtml(s);
   return s;
+}
+
+/* ---------- AJOUT — exposants / indices Unicode → <sup> / <sub> ---------- */
+const SUP_CHARS = {
+  "⁰": "0", "¹": "1", "²": "2", "³": "3", "⁴": "4", "⁵": "5",
+  "⁶": "6", "⁷": "7", "⁸": "8", "⁹": "9",
+  "⁺": "+", "⁻": "−", "⁼": "=", "⁽": "(", "⁾": ")",
+};
+const SUB_CHARS = {
+  "₀": "0", "₁": "1", "₂": "2", "₃": "3", "₄": "4", "₅": "5",
+  "₆": "6", "₇": "7", "₈": "8", "₉": "9",
+  "₊": "+", "₋": "−", "₌": "=", "₍": "(", "₎": ")",
+};
+
+function unicodeSupSubToHtml(s) {
+  const codes = [];
+  let t = String(s).replace(
+    /<code[^>]*>[\s\S]*?<\/code>/g,
+    (m) => "\u0002" + (codes.push(m) - 1) + "\u0002"
+  );
+  t = t.replace(/[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾]+/g,
+    (m) => "<sup>" + m.replace(/./g, (c) => SUP_CHARS[c] || c) + "</sup>");
+  t = t.replace(/[₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎]+/g,
+    (m) => "<sub>" + m.replace(/./g, (c) => SUB_CHARS[c] || c) + "</sub>");
+  return t.replace(/\u0002(\d+)\u0002/g, (_m, i) => codes[+i]);
 }
 
 const LATEX_ENV_RE = /(?<!\$)\\begin\{(array|matrix|pmatrix|bmatrix|vmatrix|Vmatrix|smallmatrix|cases|dcases|rcases|aligned|alignedat|gathered|split|equation|align|eqnarray)\}[\s\S]*?\\end\{\1\}(?!\$)/g;
@@ -316,10 +346,263 @@ function ensureMathDelimiters(content) {
   return /\$|\\\[|\\\(/.test(s) ? s : "\\[" + s + "\\]";
 }
 
+/* ===================== AJOUT — maths toujours bien rendues =====================
+   Le modèle écrit parfois des formules SANS délimiteurs (« La réponse est
+   \frac{1}{2} »), avec des puissances/indices en clair (« x^2 », « x_1 »),
+   des radicaux Unicode (« √9 ») ou des fractions obliques (« 17/20 »).
+   Ces extraits resteraient en texte brut (backslashes, caret, barre oblique).
+   extractInlineMath les enveloppe en LaTeX délimité pour que KaTeX les rende :
+   fractions à barre horizontale, puissances, indices, racines, symboles. */
+
+/* Normalise le contenu d'une formule déjà délimitée (ou extraite) :
+   - √9 / sqrt(16) → \sqrt{…} (radical avec barre horizontale) ;
+   - x^(2) → x^{(2)} ; x^12 → x^{12} (sinon KaTeX rend x¹ suivi de 2) ;
+   - a/b, 17/20, (x+1)/2 → \frac{…}{…} (barre horizontale) — les dates
+     (12/05/2026), les années (2025/2026) et les fonctions (sin(x)/cos(x))
+     ne sont pas touchées. */
+function normalizeMathContent(s) {
+  s = String(s);
+  s = s.replace(/√\s*\(([^()]*)\)/g, "\\sqrt{$1}")
+    .replace(/√\s*\{([^{}]*)\}/g, "\\sqrt{$1}")
+    .replace(/√\s*([A-Za-z0-9]+)/g, "\\sqrt{$1}")
+    .replace(/(^|[^A-Za-z\\])sqrt\s*\(([^()]*)\)/g, "$1\\sqrt{$2}");
+  s = s.replace(/([\^_])\(([^()]*)\)/g, "$1{($2)}");
+  s = s.replace(/([\^_])(\d{2,})/g, "$1{$2}");
+  s = s.replace(
+    /(?<![\dA-Za-z\/])(\d+(?:[.,]\d+)?[A-Za-z0-9]*|[A-Za-z]|\([^()\n]*\))\s*\/\s*(\d+(?:[.,]\d+)?[A-Za-z0-9]*|[A-Za-z])(?![\dA-Za-z\/])/g,
+    (m, a, b) => {
+      if (/^\d{4}$/.test(a) && /^\d{4}$/.test(b)) return m; // année : 2025/2026
+      if (/^\d{2,}[A-Za-z]/.test(a) || /^\d{2,}[A-Za-z]/.test(b)) return m; // 24/48h, 72h
+      if (a[0] === "(") a = a.slice(1, -1);
+      return "\\frac{" + a + "}{" + b + "}";
+    }
+  );
+  return s;
+}
+
+/* Heuristique « ce dollar-délimiteur est une formule, pas un prix » :
+   $10 et $20 (prix) restent du texte ; $x^2$, $17/20$, $E = mc^2$ sont
+   des maths. Le dollar reste ensuite géré par KaTeX auto-render. */
+function looksLikeInlineMath(inner) {
+  const s = String(inner).trim();
+  if (!s || s.length > 600) return false;
+  if (/[\\^_{}=<>|]/.test(s)) return true;                       // LaTeX, puissances, indices, égalités
+  if (/[∑∏∫√∞≤≥≈≠±×÷→←∈∀∃⋅·′″°π]/.test(s)) return true;         // symboles mathématiques
+  if (/(?<![\d\/])\d+(?:[.,]\d+)?\s*\/\s*\d+(?![\d\/])/.test(s)) return true; // 17/20, 1/2
+  if (/(?:^|[^A-Za-z0-9])[A-Za-z]\s*\/\s*[A-Za-z0-9]/.test(s)) return true;   // x/2, a/b
+  if (/[+\-*/×÷=]/.test(s) && !/[A-Za-zàâäéèêëïîôöùûüçœ]{3,}/i.test(s)) return true; // « 2 + 2 » sans phrase
+  if (/^[A-Za-zπαβγθμσωΔλφψεηκρτξζδ](?:\s*\(\s*[A-Za-z0-9]\s*\))?$/.test(s)) return true; // $x$, $f(x)$
+  return false;
+}
+
+/* Lecture d'un groupe {…} équilibré (i pointe sur '{') → index après '}'. */
+function readBraceGroup(s, i) {
+  if (s[i] !== "{") return -1;
+  let d = 0;
+  for (let k = i; k < s.length; k++) {
+    if (s[k] === "{") d++;
+    else if (s[k] === "}") { d--; if (!d) return k + 1; }
+  }
+  return -1;
+}
+
+const LATEX_SKIP_CMDS = new Set([
+  "begin", "end", "label", "ref", "cite", "tag", "nonumber",
+  "displaystyle", "textstyle", "scriptstyle", "limits", "nolimits",
+  "right", "middle",
+]);
+const LATEX_TWO_ARG = new Set(["frac", "dfrac", "tfrac", "cfrac", "binom", "dbinom", "tbinom"]);
+const LATEX_ONE_ARG = new Set([
+  "text", "textrm", "textbf", "textit", "texttt", "mathrm", "mathbf", "mathit",
+  "mathsf", "mathtt", "mathbb", "mathcal", "mathfrak", "boldsymbol",
+  "hat", "bar", "vec", "overline", "underline", "tilde", "widehat", "widetilde",
+  "dot", "ddot", "operatorname", "stackrel", "substack", "color", "boxed", "phantom",
+]);
+const LATEX_TOKEN_ARG = new Set([
+  "hat", "bar", "vec", "tilde", "dot", "ddot", "widehat", "widetilde",
+  "overline", "underline",
+]);
+const LATEX_BIG = /^(big|Big|bigg|Bigg)[lrm]?$/;
+
+/* Enveloppe en $…$ les commandes LaTeX nues : \frac{1}{2}, \sqrt{x},
+   \pi, \left( … \right), \big( … push() crée le bloc maths (délimité). */
+function wrapBareCommands(s, push) {
+  let out = "", i = 0;
+  while (i < s.length) {
+    if (s[i] !== "\\") { out += s[i]; i++; continue; }
+    const m = /^\\([A-Za-z]+)/.exec(s.slice(i));
+    if (!m) { out += s[i]; i++; continue; }
+    const name = m[1];
+
+    // \left( … \right) : étendue jusqu'au \right apparié (sinon on n'y touche pas)
+    if (name === "left") {
+      const re = /\\(left|right)/g;
+      re.lastIndex = i + m[0].length;
+      let depth = 1, end = -1, mm;
+      while ((mm = re.exec(s))) {
+        if (mm[1] === "left") depth++;
+        else { depth--; if (!depth) { end = re.lastIndex; break; } }
+      }
+      if (end > 0) {
+        // délimiteur éventuel après \right ( ) ] . \{ …
+        if (s[end] && /[()\[\].|]/.test(s[end])) end++;
+        else if (s[end] === "\\") { const d = /^\\[A-Za-z]+/.exec(s.slice(end)); if (d) end += d[0].length; }
+        out += push("math-inline", "$" + s.slice(i, end) + "$");
+        i = end;
+        continue;
+      }
+      out += s[i]; i++; continue; // \left sans \right : on laisse tel quel
+    }
+    if (LATEX_SKIP_CMDS.has(name)) { out += s[i]; i++; continue; }
+
+    let j = i + m[0].length;
+    // [n] optionnel (\sqrt[3]{8})
+    if (s[j] === "[") {
+      const e = s.indexOf("]", j);
+      if (e > 0 && e - j <= 6) j = e + 1;
+    }
+    if (LATEX_TWO_ARG.has(name)) {
+      if (s[j] === "{") { const e = readBraceGroup(s, j); if (e > 0) j = e; }
+      else if (j < s.length && !/\s/.test(s[j])) j++;              // \frac12 (jetons nus)
+      if (j < s.length && !/\s/.test(s[j])) {
+        if (s[j] === "{") { const e = readBraceGroup(s, j); if (e > 0) j = e; else j++; }
+        else j++;
+      }
+    } else if (name === "sqrt") {
+      if (s[j] === "{") { const e = readBraceGroup(s, j); if (e > 0) j = e; }
+      else if (j < s.length && !/\s/.test(s[j])) j++;              // \sqrt9
+    } else if (LATEX_ONE_ARG.has(name)) {
+      if (s[j] === "{") { const e = readBraceGroup(s, j); if (e > 0) j = e; }
+      else if (LATEX_TOKEN_ARG.has(name) && j < s.length && !/\s/.test(s[j])) j++; // \hat x
+    } else if (LATEX_BIG.test(name)) {
+      if (s[j] && /[()\[\].|]/.test(s[j])) j++;                    // \big(
+      else if (s[j] === "\\") { const d = /^\\[A-Za-z]+/.exec(s.slice(j)); if (d) j += d[0].length; }
+    }
+    out += push("math-inline", "$" + s.slice(i, j) + "$");
+    i = j;
+  }
+  return out;
+}
+
+/* √9, √(x+1), sqrt(16) en texte courant → $\sqrt{…}$ (barre horizontale). */
+function wrapBareRadicals(s, push) {
+  return s
+    .replace(/√\s*(?:\(([^()\n]*)\)|\{([^{}\n]*)\}|([A-Za-z0-9]+))/g,
+      (_m, p, b, w) => push("math-inline", "$\\sqrt{" + (p !== undefined ? p : b !== undefined ? b : w) + "}$"))
+    .replace(/(^|[^A-Za-z\\])sqrt\s*\(([^()\n]*)\)/g,
+      (m, pre, inner) => pre + push("math-inline", "$\\sqrt{" + inner + "}$"));
+}
+
+/* Puissances et indices nus : x^2, (x+1)^2, e^{-x}, x_1, v_{max} →
+   $…$ pour KaTeX. Garde-fous : les identifiants (file_name, some_key) et
+   les mots français à lettres multiples (est_x) ne sont pas transformés. */
+function wrapBarePowers(s, push) {
+  s = s.replace(/([\^_])\(([^()\n]*)\)/g, "$1{($2)}");   // x^(2) → x^{(2)}
+  s = s.replace(/([\^_])(\d{2,})/g, "$1{$2}");            // x^12 → x^{12}
+  const spans = [];
+  const re = /(?<=[A-Za-z0-9}\])])(\^|_)(\{[^{}\n]*\}|[0-9]|[A-Za-z]+)/g;
+  let m;
+  while ((m = re.exec(s))) {
+    if (m[1] === "_") {
+      // base : au plus 2 lettres avant l'indice (x_1 ✓, AB_1 ✓, file_name ✗)
+      let k = m.index - 1, letters = 0;
+      while (k >= 0 && /[A-Za-z]/.test(s[k])) { letters++; k--; }
+      const base = s[m.index - 1];
+      if (letters > 2 && base !== "}" && base !== ")") continue;
+    }
+    spans.push([m.index, m.index + m[0].length]);
+  }
+  if (!spans.length) return s;
+  const isRun = (c) => c !== undefined && /[A-Za-z0-9(){}\[\].,+*=<>×÷≤≥≠π∞\-−^_]/.test(c);
+  const runs = spans.map(([si, ei]) => {
+    let a = si, b = ei;
+    while (a - 1 >= 0 && isRun(s[a - 1])) a--;
+    while (b < s.length && isRun(s[b])) b++;
+    return [a, b];
+  });
+  runs.sort((x, y) => x[0] - y[0]);
+  const merged = [];
+  for (const r of runs) {
+    const last = merged[merged.length - 1];
+    if (last && r[0] <= last[1]) last[1] = Math.max(last[1], r[1]);
+    else merged.push([r[0], r[1]]);
+  }
+  for (let k = merged.length - 1; k >= 0; k--) {
+    let [a, b] = merged[k];
+    // la ponctuation de fin de phrase reste HORS formule : « x_1. » → $x_{1}$.
+    while (b > a && /[.,;:!?]/.test(s[b - 1])) b--;
+    let raw = s.slice(a, b);
+    if (raw.includes("$") || raw.includes("\u0001")) continue; // jamais à cheval sur une formule / un lien
+    // tout l'exposant/l'indice entre accolades : x^12 → x^{12}, v_max → v_{max},
+    // mais la forme TeX x^2a reste x^{2}a (chiffres puis lettres séparément).
+    raw = raw.replace(/\^(\d+)/g, "^{$1}")
+      .replace(/_([A-Za-z]+)/g, "_{$1}")
+      .replace(/\^([A-Za-z]+)/g, "^{$1}")
+      .replace(/_(\d+)/g, "_{$1}");
+    s = s.slice(0, a) + push("math-inline", "$" + raw + "$") + s.slice(b);
+  }
+  return s;
+}
+
+/* Fractions obliques en texte courant : « 17/20 », « 1/2 + 1/4 », « x/2 » →
+   $\frac{…}{…}$ (barre horizontale). Dates 12/05/2026, années et km/h
+   exclus ; « ab/cd » multi-lettres et fonctions non touchés. */
+function wrapBareFractions(s, push) {
+  return s.replace(
+    /(?<![\dA-Za-z\/])(\d+(?:[.,]\d+)?[A-Za-z0-9]*|[A-Za-z]|\([^()\n]*\))\s*\/\s*(\d+(?:[.,]\d+)?[A-Za-z0-9]*|[A-Za-z])(?![\dA-Za-z\/])/g,
+    (m, a, b) => {
+      if (/^\d{4}$/.test(a) && /^\d{4}$/.test(b)) return m;      // année : 2025/2026
+      if (/^\d{2,}[A-Za-z]/.test(a) || /^\d{2,}[A-Za-z]/.test(b)) return m; // 24/48h, 72h
+      if (a[0] === "(") a = a.slice(1, -1);
+      return push("math-inline", "$\\frac{" + a + "}{" + b + "}$");
+    }
+  );
+}
+
+/* Pipeline complet appelé par renderMarkdown (étape 3c) : protège code/liens/
+   URL, extrait \(…\) et $…$, enveloppe commandes, radicaux, puissances et
+   fractions nus en blocs maths délimités, puis restaure les protections. */
+function extractInlineMath(text, blocks) {
+  const saved = [];
+  const hold = (m) => "\u0001" + (saved.push(m) - 1) + "\u0001";
+  const free = (s) => String(s).replace(/\u0001(\d+)\u0001/g, (_m, i) => saved[+i]);
+  const push = (kind, content) => {
+    const token = `@@BLOCK${blocks.length}@@`;
+    blocks.push({ kind, content: free(normalizeMathContent(content)) });
+    return token;
+  };
+
+  let s = String(text);
+  // 1. protections : code inline, images/liens Markdown, URL nues
+  s = s.replace(/`[^`\n]+`/g, hold);
+  s = s.replace(/!?\[[^\]\n]*\]\([^)\n]+\)/g, hold);
+  s = s.replace(/(?:https?:\/\/|www\.)[^\s<>()\[\]{}]+/g, hold);
+
+  // 2. délimiteurs explicites \( … \)
+  s = s.replace(/\\\([\s\S]*?\\\)/g, (m) => push("math-inline", m));
+
+  // 3. $ … $ : formules inline (prix et phrases restent du texte)
+  s = s.replace(/\$([^$\n]+)\$/g, (m, inner) => {
+    if (!looksLikeInlineMath(inner)) return m;
+    return push("math-inline", "$" + String(inner).trim() + "$");
+  });
+
+  // 4. commandes LaTeX nues (\frac, \sqrt, \pi, \left…\right…)
+  s = wrapBareCommands(s, push);
+  // 5. radicaux Unicode / sqrt()
+  s = wrapBareRadicals(s, push);
+  // 6. puissances et indices en clair (x^2, x_1)
+  s = wrapBarePowers(s, push);
+  // 7. fractions obliques (17/20) → barre horizontale
+  s = wrapBareFractions(s, push);
+
+  return free(s);
+}
+
 /* Consigne LaTeX pour les backends qui ne l'imposent pas toujours eux-mêmes
    (UnlimitedAI, ChatiPro, Mercury et ZenMux) sur les questions mathématiques :
    fractions horizontales, puissances, indices et symboles rendus par KaTeX. */
-const MATH_PROMPT_HINT = "\n\n(Consigne de formatage : si ta réponse contient des formules mathématiques, écris-les en notation LaTeX avec délimiteurs — $...$ en inline, $$...$$ ou \\[...\\] pour une formule affichée — fractions avec \\frac{num}{dén}, puissances avec ^, indices avec _.)";
+const MATH_PROMPT_HINT = "\n\n(Consigne de formatage mathématique IMPORTANTE : écris TOUTES tes formules en notation LaTeX entre délimiteurs — $...$ dans une phrase, $$...$$ ou \\[...\\] pour une formule seule sur sa ligne. Fractions avec \\frac{num}{dén} (barre horizontale, jamais a/b). Puissances : x^{2}. Indices : x_{1}. Racines : \\sqrt{...}. Symboles : ≤ ≥ ≠ ± × ÷ ∫ ∑ π √ en LaTeX. Ne mets JAMAIS de ^, _ ou \\frac sans délimiteurs.)";
 
 /* Consigne renforcée pour Lumo : Lumo omet parfois les délimiteurs autour
    d'une équation isolée (\frac nu) → elle resterait en texte brut. On exige
@@ -329,7 +612,7 @@ const LUMO_MATH_PROMPT_HINT = String.raw`
 `;
 
 function looksMathy(text) {
-  return /(calcul|résoud|resoud|équation|equation|inéquation|inequation|intégrale|integrale|intégr|integr|dériv|derive|primitive|limite|limites|polyn|trin|bin[oô]m|mon[oô]m|fraction|racine|math|algèbre|algebre|somme|matrice|vecteur|trigonom|suite arithm|suite g[ée]om[ée]trique|fonction (f|g|h)|variations|[0-9]\s*[+\-*/÷×]\s*[0-9]|frac\{|\^[0-9x²]|x²|x³|f\(x\)|g\(x\)|h\(x\)|ln\(|log\(|exp\(|sin\(|cos\(|tan\(|√|∫)/i.test(text);
+  return /(calcul|résoud|resoud|équation|equation|inéquation|inequation|intégrale|integrale|intégr|integr|dériv|derive|primitive|limite|limites|polyn|trin|bin[oô]m|mon[oô]m|fraction|racine|math|algèbre|algebre|somme|matrice|vecteur|trigonom|suite arithm|suite g[ée]om[ée]trique|fonction (f|g|h)|variations|[0-9]\s*[+\-*/÷×]\s*[0-9]|\d\s*\/\s*\d|frac\{|\\sqrt|\\frac|\^|_[0-9a-zA-Z]|[²³√∫≤≥≠±×÷]|f\(x\)|g\(x\)|h\(x\)|ln\(|log\(|exp\(|sin\(|cos\(|tan\(|√|∫)/i.test(text);
 }
 
 function renderMarkdown(src) {
@@ -345,7 +628,7 @@ function renderMarkdown(src) {
     const l = String(lang || "").toLowerCase();
     if (l === "latex" || l === "tex" || l === "math" || l === "katex") {
       blocks.push({ kind: "math",
-        content: ensureMathDelimiters(normalizeMathBackslashes(wrapBareEnvironments(code))) });
+        content: ensureMathDelimiters(normalizeMathContent(normalizeMathBackslashes(wrapBareEnvironments(code)))) });
     } else {
       blocks.push({ kind: "code", lang, code });
     }
@@ -360,21 +643,25 @@ function renderMarkdown(src) {
   // 3. extraire les maths « display » multi-lignes ($ … $ et \[ … \])
   text = text.replace(/\$\$[\s\S]*?\$\$/g, (m) => {
     const token = `@@BLOCK${blocks.length}@@`;
-    blocks.push({ kind: "math", content: m });
+    blocks.push({ kind: "math", content: normalizeMathContent(m) });
     return token;
   });
   text = text.replace(/\\\[[\s\S]*?\\\]/g, (m) => {
     const token = `@@BLOCK${blocks.length}@@`;
-    blocks.push({ kind: "math", content: m });
+    blocks.push({ kind: "math", content: normalizeMathContent(m) });
     return token;
   });
 
   // 3b. environnements LaTeX SANS délimiteurs dans le texte courant
   text = text.replace(LATEX_ENV_RE, (m) => {
     const token = `@@BLOCK${blocks.length}@@`;
-    blocks.push({ kind: "math", content: "\\[" + m + "\\]" });
+    blocks.push({ kind: "math", content: "\\[" + normalizeMathContent(m) + "\\]" });
     return token;
   });
+
+  // 3c. AJOUT — délimiteurs mathématiques automatiques : \(…\), $…$,
+  //     \frac{…} nu, x^2, x_1, √9, 17/20 → formules KaTeX délimitées.
+  text = extractInlineMath(text, blocks);
 
   // 4. lignes
   const lines = text.split("\n");
@@ -392,7 +679,21 @@ function renderMarkdown(src) {
     const t = line.trim();
     if (!t) { flush(); continue; }
     const m = t.match(/^@@BLOCK(\d+)@@$/);
-    if (m) { flush(); out.push(buildBlock(blocks[+m[1]])); continue; }
+    if (m) {
+      flush();
+      const b = blocks[+m[1]];
+      if (b.kind === "math-inline") {
+        // formule inline SEULE sur sa ligne → on la passe en display ($$…$$)
+        const c = b.content;
+        const disp = c.startsWith("$$") || c.startsWith("\\[") ? c
+          : c.startsWith("\\(") ? "\\[" + c.slice(2, -2) + "\\]"
+          : "$$" + c.replace(/^\$|\$$/g, "") + "$$";
+        out.push(`<div class="math-block">${escapeHtml(disp)}</div>`);
+      } else {
+        out.push(buildBlock(b));
+      }
+      continue;
+    }
     // Formule LaTeX « nue » (modèle sans délimiteurs) → bloc maths display
     if (isBareLatexFormulaLine(t)) {
       flush();
@@ -432,7 +733,11 @@ function renderMarkdown(src) {
 
 function buildBlock(b) {
   if (b.kind === "code") return buildCodeBlock(b.code, b.lang);
-  return `<div class="math-block">${b.content}</div>`;
+  // AJOUT : les maths sont échappées (un « x<10 » dans une formule ne doit
+  // pas casser le HTML) — KaTeX auto-render lit le texte déjà décodé.
+  const content = escapeHtml(b.content);
+  if (b.kind === "math-inline") return `<span class="math-inline">${content}</span>`;
+  return `<div class="math-block">${content}</div>`;
 }
 
 function buildCodeBlock(code, lang) {
@@ -1499,7 +1804,7 @@ function isTruncated(text) {
 
 function buildContinuePrompt(partial) {
   const tail = partial.slice(-1800);
-  return "Continue directement ce texte sans rien répéter, commence exactement là où il s'arrête, garde le même style et la même langue :\n\n" + tail + "\n\nSuite :";
+  return "Continue directement ce texte sans rien répéter, commence exactement là où il s'arrête, garde le même style, la même langue et la même notation (si le texte contient du LaTeX, continue en LaTeX avec les mêmes délimiteurs, \\frac pour les fractions, ^ pour les puissances, _ pour les indices) :\n\n" + tail + "\n\nSuite :";
 }
 
 async function completeTruncatedReply(replyText, modelForContinuation) {
@@ -2390,10 +2695,11 @@ async function callApi(text, attachments, modelOverride, convCtx) {
       : null;
   const resetFlag = viaChatFreeGpt && convCtx && convCtx.reset ? 1 : 0;
 
-  // Consigne LaTeX pour UnlimitedAI, ChatiPro, Mercury et ZenMux sur les
-  // questions mathématiques (fraction horizontale, puissances et indices).
+  // Consigne LaTeX pour TOUS les modèles et toutes les APIs sur les questions
+  // mathématiques (fraction à barre horizontale, puissances, indices, symboles)
+  // — y compris le modèle gratuit historique, qui ne l'appliquait pas avant.
   let promptText = text.trim().slice(0, 4000);
-  if ((useUAI || useChati || useMercury || useZemux || INFINITY_MODELS.has(model)) && looksMathy(promptText)) {
+  if (looksMathy(promptText)) {
     promptText += MATH_PROMPT_HINT;
   }
 
@@ -3322,6 +3628,7 @@ window.Lumina = {
   resolveSendImages, rememberedImages, clearImageMemory, clearFigureMemory,
   renderImageMemoryPill, svgToPngDataUri, rememberFigure, detectFigureRemark,
   renderMarkdown, normalizeMercuryResult, normalizeZemuxResult,
+  normalizeMathContent, looksLikeInlineMath, extractInlineMath, looksMathy,
   mercuryModels: [...MERCURY_MODELS],
   zenmuxModels: [...ZENMUX_MODELS],
   visionModels: [...VISION_MODELS],

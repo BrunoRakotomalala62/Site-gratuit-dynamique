@@ -496,9 +496,12 @@ button { cursor: pointer; -webkit-tap-highlight-color: transparent; }
 .msg-bubble th { font-weight: 600; color: var(--text-muted); font-size: .88em; }
 
 /* KaTeX */
-.msg-bubble .math-block { margin: .9em 0; overflow-x: auto; overflow-y: hidden; }
+.msg-bubble .math-block { display: block; margin: .9em 0; overflow-x: auto; overflow-y: hidden; }
+.msg-bubble .math-block .katex-display { margin: 0; }
 .msg-bubble .katex-display { margin: .9em 0; overflow-x: auto; overflow-y: hidden; padding: 4px 0; }
 .msg-bubble .katex { font-size: 1.06em; color: var(--text); }
+.msg-bubble .math-inline { overflow-wrap: break-word; }
+.msg-bubble .math-inline .katex { font-size: 1.05em; }
 .msg-bubble .katex-error { color: var(--danger); font-family: var(--font-mono); font-size: .9em; }
 
 /* Titre rouge spécial (h6) */
