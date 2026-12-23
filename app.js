@@ -43,13 +43,13 @@ const API_URL_ZEMUX = `${API_BASE_ZEMUX}/api`;
 const API_BASE_POE = "https://poe-mode2.vercel.app";
 const API_URL_POE = `${API_BASE_POE}/api/poe`;
 
-/* AJOUT — InfinityRouter (illimité) : 3 routes texte/vision/auto-figure SVG.
-   API wrapper déployée sur Vercel : infinity-router.vercel.app
-   Source directe : https://infinityrouter.dev — clé stockée côté serveur. */
-const API_BASE_INFINITY = "https://infinityrouter.dev/v1";
-const API_URL_INFINITY = `${API_BASE_INFINITY}/chat/completions`;
-// Clé InfinityRouter (wrapper Vercel la cache côté serveur, mais appel direct navigateur autorisé CORS)
-const INFINITY_KEY = "RP490qjF7PG6WQk117PpG0Hr6WfmeEUDhjcovxq1RW2FXY40";
+/* AJOUT — InfinityRouter : API wrapper infinity-router.vercel.app (dépôt
+   INFINITY_ROUTER). La clé reste dans les variables Vercel de cette API
+   (INFINITYROUTER_KEY), jamais dans le navigateur. /api/status indique les
+   modèles utilisables : le menu n'affiche que ceux-là. */
+const API_BASE_INFINITY = "https://infinity-router.vercel.app";
+const API_URL_INFINITY = `${API_BASE_INFINITY}/api/chat`;
+const API_STATUS_INFINITY = `${API_BASE_INFINITY}/api/status`;
 const DEFAULT_MODEL = "gpt-5.6-luna";
 const LANG = "fr";
 const MAX_IMAGES = 4;
@@ -73,7 +73,7 @@ const MODELS = {
     ["mercury-3", "Mercury 3 · rapide + vision"],
   ],
   "ZenMux · Gratuit": [
-    ["z-ai/glm-4.6v-flash-free", "GLM 4.6V Flash · gratuit + vision"],
+    ["z-ai/glm-4.6v-flash-free", "GLM 4.6V Flash · vision (secours Dots3)"],
     ["dots-studio/dots3-note-prev", "Dots3-Note Preview · gratuit + vision"],
   ],
   "Poe · Gratuit": [
@@ -83,16 +83,6 @@ const MODELS = {
     ["nova-micro-1.0", "Nova Micro 1.0 · texte seul"],
     ["nova-lite-2", "Nova Lite 2 · vision"],
     ["grok-imagine-video", "🎬 Grok Imagine Video · crédit Poe requis"],
-  ],
-  "UnlimitedAI": [
-    ["claude", "claude"],
-    ["chatgpt", "chatgpt 5 nano"],
-    ["gemini", "gemini"],
-    ["deepseek", "deepseek"],
-    ["grok", "grok"],
-    ["perplexity", "perplexity sonar"],
-    ["meta", "llama 4 maverick"],
-    ["qwen", "qwen 3 30b"],
   ],
   "ChatiPro": [
     ["gemini-3.1-flash-lite", "gemini 3.5 flash"],
@@ -112,7 +102,7 @@ const MODELS = {
   ],
   "InfinityRouter · Illimité ♾️": [
     ["infinity-deepseek", "DeepSeek V4.1 Flash · illimité"],
-    ["infinity-minimax", "MiniMax M3.1 Flash · illimité"],
+    ["infinity-minimax", "MiniMax M3 · illimité"],
     ["infinity-claude", "Claude Haiku 5.5 · illimité + Vision + SVG"],
   ],
   "🖼️ Images": [
@@ -126,8 +116,10 @@ const MODELS = {
 };
 const PRO_MODELS = new Set(["gpt-5.6-terra", "gpt-4o"]);
 
-/* Modèles servis par l'API UnlimitedAI Bridge (API_URL_2) — tous les autres
-   continuent d'utiliser l'API historique chat-free-gpt. */
+/* Modèles servis par l'API UnlimitedAI Bridge (API_URL_2).
+   RETIRÉS DU MENU le 2026-12-23 : unlimitedai.org exige une vérification humaine,
+   les 8 modèles ne répondent plus. Le routage reste prêt si le service rouvre :
+   il suffira de remettre le groupe dans MODELS (et la vision dans VISION_MODELS). */
 const UAI_MODELS = new Set([
   "claude", "chatgpt", "gemini", "deepseek",
   "grok", "perplexity", "meta", "qwen",
@@ -158,18 +150,18 @@ const INFINITY_MODELS = new Set([
 ]);
 const INFINITY_MODEL_MAP = {
   "infinity-deepseek": "deepseek-v4.1-flash-1017",
-  "infinity-minimax": "minimax-m3.1-flash",
+  "infinity-minimax": "minimax-m3",
   "infinity-claude": "claude-haiku-5-5",
 };
+/* Modèles InfinityRouter confirmés par /api/status (vide = groupe masqué). */
+const infinityReady = new Set();
 
 /* Modèles compatibles IMAGE (vision) : gpt-5.6-luna (API historique),
-   Mercury via mercury-decide, GLM 4.6V et Dots3-Note via ZenMux, les modèles
-   vision UnlimitedAI (claude, chatgpt, gemini, grok, perplexity) et Lumo. */
+   Mercury via mercury-decide, GLM 4.6V et Dots3-Note via ZenMux, Poe et Lumo. */
 const VISION_MODELS = new Set([
   "gpt-5.6-luna", "mercury-3",
   "infinity-deepseek", "infinity-minimax", "infinity-claude",
   "z-ai/glm-4.6v-flash-free", "dots-studio/dots3-note-prev",
-  "claude", "chatgpt", "gemini", "grok", "perplexity",
   "lumo-max", "lumo",
   "gemma-4-31b", "gemma-4-26b-a4b-el", "nova-lite-1.0", "nova-lite-2", POE_VIDEO_MODEL,
 ]);
@@ -1609,6 +1601,7 @@ function populateModelSelect() {
     og.label = group;
     const items = [];
     list.forEach(([value, label]) => {
+      if (INFINITY_MODELS.has(value) && !infinityReady.has(value)) return; // pas disponible
       const opt = document.createElement("option");
       opt.value = value;
       opt.textContent = label;
@@ -1616,11 +1609,33 @@ function populateModelSelect() {
       og.appendChild(opt);
       items.push({ value, label });
     });
+    if (!items.length) continue;
     sel.appendChild(og);
     groups.push({ label: group, options: items });
   }
   buildCustomMenu("modelSelectMenu", "modelSelectBtn", "modelSelectLabel", "modelSelect", groups);
   syncSelectButton("modelSelect", "modelSelectBtn", "modelSelectLabel");
+}
+
+/* Demande à l'API InfinityRouter quels modèles répondent, puis les ajoute au
+   menu sans changer le choix en cours. En cas d'échec, le groupe reste masqué. */
+async function refreshInfinityModels() {
+  try {
+    const res = await fetch(API_STATUS_INFINITY, { headers: { Accept: "application/json" } });
+    const data = await res.json();
+    const usable = new Set(Array.isArray(data.models) ? data.models : []);
+    for (const [key, real] of Object.entries(INFINITY_MODEL_MAP)) {
+      if (usable.has(real)) infinityReady.add(key);
+    }
+  } catch (e) { return; }
+  if (!infinityReady.size) return;
+  const sel = $("#modelSelect");
+  const before = sel.value;
+  populateModelSelect();
+  const conv = getConversation(store.activeId);
+  // Conversation ouverte avec un modèle InfinityRouter : on le resélectionne.
+  sel.value = conv && infinityReady.has(conv.model) ? conv.model : before;
+  updateModelPill();
 }
 
 function currentModel() {
@@ -1638,7 +1653,6 @@ function populateVisionSelect() {
   const items = [];
   for (const v of ["gpt-5.6-luna", "mercury-3",
                    "z-ai/glm-4.6v-flash-free", "dots-studio/dots3-note-prev",
-                   "claude", "chatgpt", "gemini", "grok", "perplexity",
                    "lumo-max", "lumo",
                    "gemma-4-31b", "gemma-4-26b-a4b-el", "nova-lite-1.0", "nova-lite-2"]) {
     if (seen.has(v)) continue;
@@ -2506,7 +2520,7 @@ async function callInfinityApi(text, attachments, modelKey) {
       msgs.push({ role: "user", content: imgs.length ? msgContent : promptForInfinity.slice(0, 2000) });
       const res = await fetch(API_URL_INFINITY, {
         method: "POST",
-        headers: { "Authorization": `Bearer ${INFINITY_KEY}`, "Content-Type": "application/json", Accept: "application/json" },
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
         body: JSON.stringify({ model: modelTry, messages: msgs, max_tokens: needFigure ? 650 : 550 }),
         signal: ctl.signal,
       });
@@ -3524,6 +3538,7 @@ function init() {
 
   renderConversation();
   renderHistory();
+  refreshInfinityModels();
 
   startParticles();
 

@@ -36,7 +36,18 @@ les photos mémorisées : aucun `uid` n'est envoyé, pour ne pas doubler l'histo
 `grok-imagine-video` demande plus de points que le crédit Poe gratuit ; le site
 affiche un message clair tant qu'aucun point n'a été acheté.
 
-**AJOUT (API secondaire)** : le groupe de modèles *« UnlimitedAI (sans
+**État des modèles (vérifié le 2026-12-23)** : chaque modèle du menu a été interrogé
+en production.
+- *UnlimitedAI* (8 modèles) : retiré du menu, unlimitedai.org exige maintenant une
+  vérification humaine.
+- *InfinityRouter* : masqué tant que `INFINITYROUTER_KEY` est refusée. Le site lit
+  `https://infinity-router.vercel.app/api/status` au chargement et affiche seul les
+  modèles utilisables. Pour les réactiver : mettre une clé valide dans les variables
+  Vercel du projet `infinity-router`, puis redéployer ce projet.
+- *GLM 4.6V Flash* : si ZenMux est saturé, Dots3-Note répond à sa place ; l'étiquette
+  sous la réponse indique le modèle qui a réellement répondu.
+
+**(Retiré du menu, voir ci-dessus) API secondaire** : le groupe de modèles *« UnlimitedAI (sans
 inscription) »* (claude, chatgpt, gemini, deepseek, grok, perplexity, meta,
 qwen) est routé vers une seconde API
 [`bon-api-fiable`](https://github.com/BrunoRakotomalala62/bon-api-fiable)
@@ -46,8 +57,8 @@ de l'API se fait automatiquement selon le modèle sélectionné.
 
 **Vision** : quand une image est jointe, le site utilise le modèle choisi
 dans le menu si celui-ci est compatible image (gpt-5.6-luna, Mercury 3 via
-`mercury-decide`, GLM 4.6V Flash et Dots3-Note via ZenMux, et les modèles
-vision UnlimitedAI : claude, chatgpt, gemini, grok, perplexity) ; sinon il
+`mercury-decide`, GLM 4.6V Flash et Dots3-Note via ZenMux, Lumo
+et les modèles vision de Poe) ; sinon il
 se replie sur le sélecteur « 🖼️ Vision » (lui aussi rempli avec tous les
 modèles vision). Les images sont envoyées en base64 ou par URL à l'API
 correspondante.
@@ -118,7 +129,7 @@ La logique existante (chat, vision, figures, maths, PRO) n'est pas modifiée.
 - 🤖 **Menu déroulant multi-modèles** placé **sous la zone de saisie** :
   `ChatGPT` → gpt-5.6-luna (seul modèle gratuit authentique
   de l'API historique, vérifié le 2026-09-05), plus les groupes
-  **Mercury · Inception**, **ZenMux · Gratuit**, **Poe · Gratuit**, **UnlimitedAI**, **ChatiPro**,
+  **Mercury · Inception**, **ZenMux · Gratuit**, **Poe · Gratuit**, **ChatiPro**,
   **Lumo (Proton)** et **🖼️ Images** servis par leurs propres APIs. Les anciens noms d'emprunt (gpt-5.x, gpt-4.x,
   o1/o3, claude-*, gemini-*, deepseek-*, llama, grok, qwen, mixtral) ont été
   **retirés** : ils ne faisaient pas tourner le modèle annoncé. Les modèles
