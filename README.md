@@ -25,6 +25,17 @@ empêche tout visiteur de sélectionner un modèle ZenMux payant. Les images
 locales et distantes, l'historique client, le rendu KaTeX et le rapport de
 tokens sont pris en charge.
 
+**AJOUT (Poe gratuit)** : le groupe *« Poe · Gratuit »* propose `gemma-4-31b`,
+`gemma-4-26b-a4b-el`, `nova-lite-1.0`, `nova-lite-2`, `nova-micro-1.0` et
+`grok-imagine-video`, routés vers
+[`poe_mode2`](https://github.com/BrunoRakotomalala62/poe_mode2)
+(`POST https://poe-mode2.vercel.app/api/poe`). Texte et photos (4 maximum, URL ou
+data URL) passent par la même route. Le site joint lui-même le contexte récent et
+les photos mémorisées : aucun `uid` n'est envoyé, pour ne pas doubler l'historique.
+`nova-micro-1.0` ne lit pas les images : le modèle « Vision » prend alors le relais.
+`grok-imagine-video` demande plus de points que le crédit Poe gratuit ; le site
+affiche un message clair tant qu'aucun point n'a été acheté.
+
 **AJOUT (API secondaire)** : le groupe de modèles *« UnlimitedAI (sans
 inscription) »* (claude, chatgpt, gemini, deepseek, grok, perplexity, meta,
 qwen) est routé vers une seconde API
@@ -107,7 +118,7 @@ La logique existante (chat, vision, figures, maths, PRO) n'est pas modifiée.
 - 🤖 **Menu déroulant multi-modèles** placé **sous la zone de saisie** :
   `ChatGPT` → gpt-5.6-luna (seul modèle gratuit authentique
   de l'API historique, vérifié le 2026-09-05), plus les groupes
-  **Mercury · Inception**, **ZenMux · Gratuit**, **UnlimitedAI**, **ChatiPro**,
+  **Mercury · Inception**, **ZenMux · Gratuit**, **Poe · Gratuit**, **UnlimitedAI**, **ChatiPro**,
   **Lumo (Proton)** et **🖼️ Images** servis par leurs propres APIs. Les anciens noms d'emprunt (gpt-5.x, gpt-4.x,
   o1/o3, claude-*, gemini-*, deepseek-*, llama, grok, qwen, mixtral) ont été
   **retirés** : ils ne faisaient pas tourner le modèle annoncé. Les modèles

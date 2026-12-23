@@ -38,6 +38,11 @@ const API_URL_MERCURY = `${API_BASE_MERCURY}/api`;
 const API_BASE_ZEMUX = "https://zemuxapi.vercel.app";
 const API_URL_ZEMUX = `${API_BASE_ZEMUX}/api`;
 
+/* AJOUT — Poe : API poe-mode2.vercel.app (dépôt poe_mode2). Les clés Poe restent
+   côté serveur ; texte et photos passent par la même route POST. */
+const API_BASE_POE = "https://poe-mode2.vercel.app";
+const API_URL_POE = `${API_BASE_POE}/api/poe`;
+
 /* AJOUT — InfinityRouter (illimité) : 3 routes texte/vision/auto-figure SVG.
    API wrapper déployée sur Vercel : infinity-router.vercel.app
    Source directe : https://infinityrouter.dev — clé stockée côté serveur. */
@@ -70,6 +75,14 @@ const MODELS = {
   "ZenMux · Gratuit": [
     ["z-ai/glm-4.6v-flash-free", "GLM 4.6V Flash · gratuit + vision"],
     ["dots-studio/dots3-note-prev", "Dots3-Note Preview · gratuit + vision"],
+  ],
+  "Poe · Gratuit": [
+    ["gemma-4-31b", "Gemma 4 31B · gratuit + vision"],
+    ["gemma-4-26b-a4b-el", "Gemma 4 26B · rapide + vision"],
+    ["nova-lite-1.0", "Nova Lite 1.0 · vision"],
+    ["nova-micro-1.0", "Nova Micro 1.0 · texte seul"],
+    ["nova-lite-2", "Nova Lite 2 · vision"],
+    ["grok-imagine-video", "🎬 Grok Imagine Video · crédit Poe requis"],
   ],
   "UnlimitedAI": [
     ["claude", "claude"],
@@ -129,6 +142,14 @@ const ZENMUX_MODELS = new Set([
   "dots-studio/dots3-note-prev",
 ]);
 
+/* AJOUT — modèles servis par l'API Poe (API_URL_POE). */
+const POE_VIDEO_MODEL = "grok-imagine-video";
+const POE_MODELS = new Set([
+  "gemma-4-31b", "gemma-4-26b-a4b-el",
+  "nova-lite-1.0", "nova-micro-1.0", "nova-lite-2",
+  POE_VIDEO_MODEL,
+]);
+
 /* InfinityRouter — modèles illimités via wrapper Vercel */
 const INFINITY_MODELS = new Set([
   "infinity-deepseek",
@@ -150,6 +171,7 @@ const VISION_MODELS = new Set([
   "z-ai/glm-4.6v-flash-free", "dots-studio/dots3-note-prev",
   "claude", "chatgpt", "gemini", "grok", "perplexity",
   "lumo-max", "lumo",
+  "gemma-4-31b", "gemma-4-26b-a4b-el", "nova-lite-1.0", "nova-lite-2", POE_VIDEO_MODEL,
 ]);
 
 /* Modèles servis par l'API ChatiPro (API_URL_3). */
@@ -1617,7 +1639,8 @@ function populateVisionSelect() {
   for (const v of ["gpt-5.6-luna", "mercury-3",
                    "z-ai/glm-4.6v-flash-free", "dots-studio/dots3-note-prev",
                    "claude", "chatgpt", "gemini", "grok", "perplexity",
-                   "lumo-max", "lumo"]) {
+                   "lumo-max", "lumo",
+                   "gemma-4-31b", "gemma-4-26b-a4b-el", "nova-lite-1.0", "nova-lite-2"]) {
     if (seen.has(v)) continue;
     seen.add(v);
     const opt = document.createElement("option");
@@ -2167,7 +2190,7 @@ async function sendMessage(text, attachments) {
     const chatFreeGptHandles =
       !UAI_MODELS.has(effForApi) && !CHATI_MODELS.has(effForApi) &&
       !LUMO_MODELS.has(effForApi) && !MERCURY_MODELS.has(effForApi) &&
-      !ZENMUX_MODELS.has(effForApi);
+      !ZENMUX_MODELS.has(effForApi) && !POE_MODELS.has(effForApi);
     const firstMsg = !(conv.messages || []).some((m) => m.role === "assistant");
 
     if (chatFreeGptHandles) {
@@ -2656,6 +2679,80 @@ async function callZemuxApi(text, attachments, model) {
   }
 }
 
+/* ---------- AJOUT — Poe : API poe-mode2.vercel.app ----------
+   POST /api/poe { chat, model, images: [data:URL | http URL] }
+   Réponse : { success, response, model, medias, points } ou { success:false, error:{code,message} }
+   Pas d'uid : le site joint déjà le contexte et les photos mémorisées. */
+function normalizePoeResult(data, status, fallbackModel) {
+  const model = (data && data.model) || fallbackModel;
+  if (!data || typeof data !== "object") {
+    return { success: false, error: `Réponse invalide de l'API Poe (HTTP ${status})`, model };
+  }
+  if (status < 200 || status >= 300 || data.success !== true) {
+    const code = data.error && data.error.code;
+    const messages = {
+      solde_insuffisant: model === POE_VIDEO_MODEL
+        ? "La vidéo coûte plus que le crédit Poe gratuit. Ajoutez des points Poe ou choisissez un autre modèle."
+        : "Le crédit Poe du jour est épuisé pour ce modèle. Choisissez **Gemma 4 31B** (gratuit) ou réessayez demain.",
+      cles_indisponibles: "Le crédit Poe du jour est épuisé pour ce modèle. Choisissez **Gemma 4 31B** (gratuit) ou réessayez demain.",
+      reponse_vide: "Le modèle n'a rien renvoyé. Réessayez ou choisissez un autre modèle.",
+      poe_injoignable: "Poe met trop de temps à répondre. Réessayez dans quelques instants.",
+      abonnement_requis: "Poe réserve désormais ce modèle à ses abonnés. Choisissez un autre modèle.",
+    };
+    const raw = data.error && (data.error.message || data.error);
+    return {
+      success: false,
+      error: messages[code] || (typeof raw === "string" ? raw : `Erreur de l'API Poe (HTTP ${status})`),
+      model,
+    };
+  }
+  const medias = Array.isArray(data.medias) ? data.medias : [];
+  const reply = medias.length
+    ? medias.map((url, i) => `[🎬 Voir la vidéo${medias.length > 1 ? " " + (i + 1) : ""}](${url})`).join("\n\n")
+    : data.response;
+  if (typeof reply !== "string" || !reply.trim()) {
+    return { success: false, error: "L'API Poe a renvoyé une réponse vide.", model };
+  }
+  return { success: true, reply, model, points: data.points || null, source: "poe-api" };
+}
+
+async function callPoeApi(text, attachments, model) {
+  const isVideo = model === POE_VIDEO_MODEL;
+  const delay = isVideo ? 290 : 120; // secondes
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), delay * 1000);
+  const images = (attachments || [])
+    .slice(0, MAX_IMAGES_PER_REQUEST)
+    .map((item) => item.value)
+    .filter(Boolean);
+  try {
+    const response = await fetch(API_URL_POE, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({
+        chat: String(text || "").trim() || "Décris cette image.",
+        model,
+        ...(images.length ? { images } : {}),
+        ...(isVideo ? { confirm: 1, duration: 1 } : {}),
+      }),
+      signal: controller.signal,
+    });
+    let data = null;
+    try { data = await response.json(); } catch (e) { /* corps non JSON */ }
+    return normalizePoeResult(data, response.status, model);
+  } catch (error) {
+    return {
+      success: false,
+      error: error.name === "AbortError"
+        ? `L'API Poe a dépassé le délai de ${delay} secondes.`
+        : `Impossible de joindre l'API Poe : ${error.message || "erreur réseau"}`,
+      model,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function callApi(text, attachments, modelOverride, convCtx) {
   const hasImages = (attachments || []).length > 0;
   // Vision (image jointe) : modèle compatible image si le modèle texte
@@ -2706,6 +2803,7 @@ async function callApi(text, attachments, modelOverride, convCtx) {
   // Les APIs dédiées sont adaptées au contrat interne du site.
   if (useMercury) return await callMercuryApi(promptText, imgs, model);
   if (useZemux) return await callZemuxApi(promptText, imgs, model);
+  if (POE_MODELS.has(model)) return await callPoeApi(promptText, imgs, model); // AJOUT
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 90000);
@@ -3631,6 +3729,7 @@ window.Lumina = {
   normalizeMathContent, looksLikeInlineMath, extractInlineMath, looksMathy,
   mercuryModels: [...MERCURY_MODELS],
   zenmuxModels: [...ZENMUX_MODELS],
+  normalizePoeResult, poeModels: [...POE_MODELS],
   visionModels: [...VISION_MODELS],
 };
 
