@@ -49,9 +49,17 @@ la conversation (mémoire serveur persistante Redis, jamais doublée côté prom
 Les images (URL ou data URL, **jusqu'à 4 par message** — idéal pour les
 exercices multi-pages) passent par le tableau `images`, avec `image_url` en
 compatibilité.
-Supprimer une conversation libère la mémoire Bansos correspondante (DELETE).
+Supprimer une conversation libère la mémoire Bansos correspondante (DELETE),
+ainsi que « Supprimer toutes les conversations ». La mémoire serveur est aussi
+effacée automatiquement quand le sujet change (détection « 💬 nouveau sujet »,
+nouvelles photos ou PDF joints — même règle que le reset de chat-free-gpt) :
+l'ancien sujet ne pollue jamais les réponses, sans action de l'utilisateur.
+En enchaînement normal (« 🔁 suite »), le prompt n'embarque pas l'historique :
+c'est la mémoire serveur `uid` qui répond, sans double contexte.
 Les 12 modèles apparaissent aussi dans le sélecteur Vision. Limite Bansos :
-20 requêtes/minute ; réponses en 8 à 60 s (service gratuit).
+20 requêtes/minute ; réponses en 8 à 60 s (service gratuit). Par sécurité,
+une mémoire Bansos sans activité s'efface d'elle-même après 7 jours (TTL
+serveur).
 
 **État des modèles (vérifié le 2026-12-23)** : chaque modèle du menu a été interrogé
 en production.

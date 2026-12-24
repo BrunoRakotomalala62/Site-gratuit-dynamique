@@ -1823,6 +1823,14 @@ function deleteAllConversations() {
   showConfirmDialog(
     `Supprimer ${count} conversation${count > 1 ? "s" : ""} ?\nCette action est irréversible.`,
     () => {
+      // AJOUT Bansos : libère la mémoire serveur (Redis) de chaque conversation.
+      try {
+        for (const c of store.history) {
+          if (c && c.id) {
+            fetch(`${API_URL_BANSOS}?uid=${encodeURIComponent("lumina-" + c.id)}`, { method: "DELETE" }).catch(() => {});
+          }
+        }
+      } catch (e) { /* noop */ }
       store.history = [];
       store.activeId = null;
       saveHistory();
@@ -2262,12 +2270,23 @@ async function sendMessage(text, attachments) {
     } else if (!attachments || !attachments.length) {
       const cont = buildContinuationPrompt(conv, sendText);
       if (cont.kind === "follow" && cont.prompt) {
-        sendText = cont.prompt;
+        // AJOUT Bansos : la mémoire est déjà côté serveur (uid) → on garde le
+        // texte original, sans doubler l'historique dans le prompt.
+        if (!BANSOS_MODELS.has(selForApi)) sendText = cont.prompt;
         contNote = "🔁 suite de la conversation";
       } else if (cont.kind === "new") {
         contNote = "💬 nouveau sujet";
+        // AJOUT Bansos : nouveau sujet → la mémoire serveur de l'ancien sujet
+        // est effacée (DELETE uid) avant l'envoi, pour repartir de zéro.
+        if (BANSOS_MODELS.has(selForApi)) convCtx = { bansosReset: true };
       }
       if (figNote) sendText += figNote;
+    }
+    // AJOUT Bansos : nouvelles pièces jointes (photos) ou PDF = nouveau sujet
+    // (même règle que le reset de chat-free-gpt) → mémoire serveur effacée.
+    if (BANSOS_MODELS.has(effForApi) &&
+        ((attachments && attachments.length) || (store.pdfs && store.pdfs.length))) {
+      convCtx = { bansosReset: true };
     }
   } else if (figNote) {
     sendText += figNote;
@@ -2850,7 +2869,7 @@ function normalizeBansosResult(data, status, fallbackModel) {
   return { success: true, reply, model, tokens, source: "bansos-api", turns: data.history_turns };
 }
 
-async function callBansosApi(text, attachments, model) {
+async function callBansosApi(text, attachments, model, convCtx) {
   const delay = 120; // secondes — Bansos répond en 8 à 60 s (service gratuit)
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), delay * 1000);
@@ -2861,6 +2880,14 @@ async function callBansosApi(text, attachments, model) {
   // uid par conversation du site : chaque conversation garde sa propre mémoire
   // serveur Bansos (persistante), sans mélanger les sujets entre conversations.
   const bansosUid = `lumina-${store.activeId || store.uid || "anon"}`;
+  // AJOUT : nouveau sujet / nouvelles pièces jointes → efface d'abord la
+  // mémoire serveur (uid) pour ne pas mélanger les sujets. Non bloquant :
+  // si l'API est injoignable, la mémoire est simplement conservée.
+  if (convCtx && convCtx.bansosReset) {
+    try {
+      await fetch(`${API_URL_BANSOS}?uid=${encodeURIComponent(bansosUid)}`, { method: "DELETE" });
+    } catch (e) { /* noop */ }
+  }
   try {
     const response = await fetch(API_URL_BANSOS, {
       method: "POST",
@@ -2942,7 +2969,7 @@ async function callApi(text, attachments, modelOverride, convCtx) {
   if (useMercury) return await callMercuryApi(promptText, imgs, model);
   if (useZemux) return await callZemuxApi(promptText, imgs, model);
   if (POE_MODELS.has(model)) return await callPoeApi(promptText, imgs, model); // AJOUT
-  if (BANSOS_MODELS.has(model)) return await callBansosApi(promptText, imgs, model); // AJOUT
+  if (BANSOS_MODELS.has(model)) return await callBansosApi(promptText, imgs, model, convCtx); // AJOUT
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 90000);
