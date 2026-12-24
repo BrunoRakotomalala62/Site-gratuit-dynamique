@@ -58,24 +58,6 @@ const API_STATUS_INFINITY = `${API_BASE_INFINITY}/api/status`;
 const API_BASE_BANSOS = "https://bangsos-gratis-ap.vercel.app";
 const API_URL_BANSOS = `${API_BASE_BANSOS}/api/bansos`;
 const API_URL_BANSOS_CHUNKED = `${API_BASE_BANSOS}/api/bansos/chunked`;
-
-/* AJOUT — Mode AGENT IA : l'IA agit comme un agent de développement complet
-   (style Claude Code). Elle analyse, planifie, écrit CHAQUE fichier en bloc de
-   code complet, fournit les commandes terminal (bash/git/npm) prêtes à copier,
-   et pour un site web produit un index.html AUTONOME que le site AFFICHE EN
-   DIRECT dans un aperçu intégré (iframe sandbox : HTML/CSS/JS réellement
-   exécutés dans le navigateur — pas besoin de serveur).
-   NB honnête : Vercel étant statique, les commandes bash/git ne sont pas
-   exécutées côté serveur ; elles sont fournies prêtes à copier. */
-const AGENT_DEFAULT_MODEL = "gpt-6.2-sol"; // modèle Bansos recommandé pour l'agent
-const AGENT_DIRECTIVE =
-  "Tu es « Agent IA », un agent de développement complet. Pour chaque demande :\n" +
-  "1) 🧠 Analyse brève du besoin (2-3 lignes max).\n" +
-  "2) 📁 Code : un bloc de code PAR fichier, avec le chemin en commentaire de première ligne (ex. // index.html), code COMPLET et fonctionnel, jamais tronqué.\n" +
-  "3) 🌐 Si un site/page web est demandé : fournis un index.html AUTONOME (HTML+CSS+JS inline, aucune dépendance externe obligatoire, textes en français) — il sera exécuté en direct dans l'aperçu intégré.\n" +
-  "4) ⚙️ Commandes : les commandes terminal utiles (bash, git, npm…) dans des blocs bash, chacune avec une ligne d'explication — elles sont présentées prêtes à copier.\n" +
-  "5) ✅ Termine par les prochaines étapes ou les tests à faire.\n" +
-  "Réponds en français, concis mais complet. N'excuse jamais ton incapacité : l'aperçu web s'exécute côté navigateur.";
 const DEFAULT_MODEL = "gpt-5.6-luna";
 const LANG = "fr";
 const MAX_IMAGES = 4;
@@ -244,38 +226,11 @@ const store = {
   pdfs: [],             // AJOUT : PDF joints {name, text, pages} — texte extrait dans le navigateur
   mode: "chat",         // "chat" | "gen" (🎨 générer) | "edit" (🖼️ modifier)
   lastChatModel: null,  // dernier modèle de chat (restauré après une image)
-  agentMode: false,     // AJOUT : mode Agent IA (code complet + aperçu web + commandes)
 };
-
-/* AJOUT — Mode Agent IA : persistance + interface (boutons du sélecteur) */
-function loadAgentMode() {
-  try { store.agentMode = localStorage.getItem(LS_AGENT_MODE) === "1"; } catch (e) { store.agentMode = false; }
-}
-function saveAgentMode() {
-  try { localStorage.setItem(LS_AGENT_MODE, store.agentMode ? "1" : "0"); } catch (e) { /* noop */ }
-}
-function applyAgentModeUI(notify) {
-  const chatBtn = $("#modeChatBtn"), agentBtn = $("#modeAgentBtn"), hint = $("#modeHint");
-  if (chatBtn && agentBtn) {
-    chatBtn.classList.toggle("active", !store.agentMode);
-    chatBtn.setAttribute("aria-selected", String(!store.agentMode));
-    agentBtn.classList.toggle("active", store.agentMode);
-    agentBtn.setAttribute("aria-selected", String(store.agentMode));
-  }
-  if (hint) hint.hidden = !store.agentMode;
-  const input = $("#input");
-  if (input) input.placeholder = store.agentMode
-    ? "Décrivez ce que l'Agent doit créer (site web, code, corrections, commandes)…"
-    : "Écrivez votre message…";
-  if (notify) toast(store.agentMode
-    ? "🤖 Agent IA : il écrit le code complet, fournit les commandes à copier et affiche le site en APERÇU DIRECT (exécuté dans votre navigateur)."
-    : "💬 Mode Chat rétabli.", "success");
-}
 
 const LS_HISTORY = "lumina.chat.history.v1";
 const LS_UID = "lumina.chat.uid";
 const LS_ACTIVE = "lumina.chat.active.v1";
-const LS_AGENT_MODE = "lumina.chat.agentmode"; // AJOUT : persistance du mode Agent
 
 /* ---------- Helpers DOM ---------- */
 const $ = (sel) => document.querySelector(sel);
@@ -833,48 +788,8 @@ function buildBlock(b) {
 
 function buildCodeBlock(code, lang) {
   const esc = escapeHtml(code.replace(/\n$/, ""));
-  const l = (lang || "").toLowerCase();
-  const enc = encodeURIComponent(code);
-  // AJOUT — Mode Agent IA : nom de fichier déduit du commentaire de première
-  // ligne (« // index.html ») ou du langage ; boutons Aperçu (HTML exécuté en
-  // direct) et Téléchargement, en plus du Copier existant.
-  const FILE_NAMES = {
-    html: "index.html", js: "script.js", javascript: "script.js",
-    css: "style.css", python: "main.py", py: "main.py",
-    bash: "commandes.sh", sh: "commandes.sh", json: "data.json",
-  };
-  const m1 = code.match(/^\s*(?:\/\/|#|<!--)\s*([\w.\-\/]+\.[a-zA-Z]{1,4})/);
-  const fileName = (m1 && m1[1]) || FILE_NAMES[l] || null;
-  let actions = `<span class="code-actions">`;
-  if (l === "html") {
-    actions += `<button class="code-extra code-preview" data-code="${enc}" data-name="${escapeHtml(fileName || "index.html")}" data-title="${escapeHtml(fileName || "Aperçu du site généré")}" title="Exécuter et afficher ce site en direct">👁️ Aperçu</button>`;
-  }
-  if (fileName) {
-    actions += `<button class="code-extra code-dl" data-code="${enc}" data-name="${escapeHtml(fileName)}" title="Télécharger le fichier">⬇️</button>`;
-  }
-  actions += `<button class="code-copy" data-code="${enc}">Copier</button></span>`;
-  return `<pre><code class="language-${escapeHtml(l || "text")}">${esc}</code>${actions}</pre>`;
-}
-
-/* AJOUT — Aperçu Agent : affiche le site généré dans une iframe sandbox
-   (scripts autorisés, aucun accès au site parent — exécution locale sûre). */
-let agentPreviewCode = "";
-let agentPreviewName = "site-agent.html";
-function openAgentPreview(code, title, fileName) {
-  agentPreviewCode = code || "";
-  if (fileName) agentPreviewName = fileName;
-  const t = $("#agentPreviewTitle");
-  if (t) t.textContent = "👁️ " + (title || "Aperçu du site généré");
-  const f = $("#agentPreviewFrame");
-  if (f) f.srcdoc = agentPreviewCode;
-  const m = $("#agentPreview");
-  if (m) m.hidden = false;
-}
-function closeAgentPreview() {
-  const m = $("#agentPreview");
-  if (m) m.hidden = true;
-  const f = $("#agentPreviewFrame");
-  if (f) f.srcdoc = "";
+  return `<pre><code class="language-${escapeHtml(lang || "text")}">${esc}</code>` +
+    `<button class="code-copy" data-code="${encodeURIComponent(code)}">Copier</button></pre>`;
 }
 
 /* ---------- Rendu mathématique (KaTeX) ----------
@@ -2402,12 +2317,6 @@ async function sendMessage(text, attachments) {
     }
   }
 
-  // AJOUT — Mode Agent IA : directive d'agent ajoutée à la demande. Pour les
-  // modèles Bansos, la mémoire uid conserve le contexte entre les tours.
-  if (store.agentMode && imageMode === "chat" && sendText && sendText.trim()) {
-    sendText = AGENT_DIRECTIVE + "\n\nDemande de l'utilisateur : " + sendText;
-  }
-
   empty.style.display = "none";
 
   // AJOUT : pour le mode « 🖼️ modifier » (image-to-image), l'image source est
@@ -2425,7 +2334,6 @@ async function sendMessage(text, attachments) {
     time: Date.now(),
   };
   if (contNote) userMsg.note = contNote;
-  else if (store.agentMode && imageMode === "chat") userMsg.note = "🤖 Agent IA"; // AJOUT
   conv.messages.push(userMsg);
   if (userMsg.images.length) conv.lastImageRef = conv.messages.length - 1;
   if (!conv.title) conv.title = text.trim().slice(0, 46) || "Conversation";
@@ -4032,67 +3940,6 @@ function init() {
   $("#lightbox").onclick = (e) => { if (e.target === $("#lightbox") || e.target.classList.contains("lightbox-close")) closeLightbox(); };
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") { closeLightbox(); closeSidebar(); }
-  });
-
-  // AJOUT — sélecteur de mode 💬 Chat / 🤖 Agent IA
-  if ($("#modeChatBtn") && $("#modeAgentBtn")) {
-    $("#modeChatBtn").onclick = () => {
-      if (!store.agentMode) return;
-      store.agentMode = false; saveAgentMode(); applyAgentModeUI(true);
-    };
-    $("#modeAgentBtn").onclick = () => {
-      if (store.agentMode) return;
-      // Un modèle « image » sélectionné n'est pas un agent de code → bascule
-      // automatique sur un modèle d'agent (Bansos gpt-6.2-sol).
-      if (IMAGE_MODELS.has(currentModel())) {
-        $("#modelSelect").value = AGENT_DEFAULT_MODEL;
-        syncSelectButton("modelSelect", "modelSelectBtn", "modelSelectLabel");
-      }
-      store.agentMode = true; saveAgentMode(); applyAgentModeUI(true);
-    };
-  }
-  loadAgentMode();
-  applyAgentModeUI(false);
-
-  // AJOUT — aperçu Agent : le site généré s'exécute dans le navigateur
-  // (iframe sandbox : scripts autorisés, aucun accès au site parent).
-  if ($("#agentPreview")) {
-    $("#agentPreviewClose").onclick = closeAgentPreview;
-    $("#agentPreviewOverlay").onclick = closeAgentPreview;
-    $("#agentPreviewNewTab").onclick = () => {
-      if (!agentPreviewCode) return;
-      const blob = new Blob([agentPreviewCode], { type: "text/html" });
-      window.open(URL.createObjectURL(blob), "_blank");
-    };
-    $("#agentPreviewDownload").onclick = () => {
-      if (!agentPreviewCode) return;
-      const blob = new Blob([agentPreviewCode], { type: "text/html" });
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(blob); a.download = agentPreviewName;
-      document.body.appendChild(a); a.click(); a.remove();
-    };
-    document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && !$("#agentPreview").hidden) closeAgentPreview();
-    });
-  }
-
-  // AJOUT — boutons 👁️ Aperçu / ⬇️ Téléchargement des blocs de code de l'Agent
-  document.addEventListener("click", (e) => {
-    const pv = e.target.closest(".code-preview");
-    if (pv) {
-      openAgentPreview(decodeURIComponent(pv.dataset.code || ""), pv.dataset.title || "Aperçu du site généré", pv.dataset.name || "index.html");
-      return;
-    }
-    const dl = e.target.closest(".code-dl");
-    if (dl) {
-      const code = decodeURIComponent(dl.dataset.code || "");
-      const name = dl.dataset.name || "fichier.txt";
-      const blob = new Blob([code], { type: "text/plain" });
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(blob); a.download = name;
-      document.body.appendChild(a); a.click(); a.remove();
-      toast("Téléchargé : " + name, "success");
-    }
   });
 
   // copier code

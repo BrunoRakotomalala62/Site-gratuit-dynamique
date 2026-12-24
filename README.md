@@ -52,22 +52,6 @@ compatibilité. **Anti-timeout** : dès que ≥ 2 images sont jointes, le site
 utilise automatiquement le mode DÉCOUPE de l'API (`POST /api/bansos/chunked`) —
 une requête par image en parallèle puis recombinaison finale en flux NDJSON —
 et repli transparent sur l'appel simple sinon.
-
-**AJOUT (Mode Agent IA)** : un sélecteur « 💬 Chat / 🤖 Agent IA » (boutons
-au-dessus de la saisie, choix persistant) bascule vers un **agent de
-développement** : il analyse la demande, écrit **chaque fichier complet** en
-bloc de code avec son chemin, fournit les **commandes terminal** (bash, git,
-npm) prêtes à copier, et — pour un site web — produit un `index.html` autonome
-affiché **en direct** dans un **aperçu intégré** : iframe sandbox où HTML/CSS/JS
-sont réellement **exécutés dans le navigateur** (aucun serveur requis, aucun
-accès au site parent). Chaque bloc de code de l'Agent gagne des boutons
-« 👁️ Aperçu » (HTML) et « ⬇️ » (téléchargement `index.html`, `script.js`,
-`style.css`, `main.py`, `commandes.sh`… selon le langage ou le chemin commenté),
-en plus du « Copier » existant. La conversation Agent continue avec mémoire
-(uid Bansos). Limite honnête : Vercel étant statique, l'exécution réelle de
-commandes bash/git nécessiterait un backend avec sandbox — l'Agent les rédige
-prêtes à copier. Recommandé : modèles Bansos (`gpt-6.2-sol`,
-`claude-opus-5.5`) ; si un modèle image est sélectionné, bascule automatique.
 Supprimer une conversation libère la mémoire Bansos correspondante (DELETE),
 ainsi que « Supprimer toutes les conversations ». La mémoire serveur est aussi
 effacée automatiquement quand le sujet change (détection « 💬 nouveau sujet »,

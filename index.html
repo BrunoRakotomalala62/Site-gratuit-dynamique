@@ -97,17 +97,6 @@
 
   <!-- ===== Composer ===== -->
   <footer class="composer-wrap">
-    <!-- AJOUT : sélecteur de mode — 💬 Chat ou 🤖 Agent IA (développement :
-         code complet, commandes à copier, aperçu web exécuté en direct) -->
-    <div class="mode-row glass" role="tablist" aria-label="Mode de l'IA">
-      <button type="button" id="modeChatBtn" class="mode-btn mode-chat active" role="tab" aria-selected="true">
-        <span class="mode-ico">💬</span><span class="mode-label">Chat</span>
-      </button>
-      <button type="button" id="modeAgentBtn" class="mode-btn mode-agent" role="tab" aria-selected="false">
-        <span class="mode-ico">🤖</span><span class="mode-label">Agent IA</span>
-      </button>
-      <span id="modeHint" class="mode-hint" hidden>aperçu web en direct · commandes à copier</span>
-    </div>
     <div id="attachmentTray" class="attachment-tray"></div>
     <div id="urlRow" class="url-row glass" hidden>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
@@ -212,24 +201,6 @@
   </div>
 </div>
 
-<!-- ===== Aperçu Agent : site web généré, exécuté dans le navigateur =====
-     Iframe sandbox : les scripts tournent, mais AUCUN accès au site parent
-     (pas d'allow-same-origin) → exécution isolée et sûre. -->
-<div id="agentPreview" class="agent-preview" hidden>
-  <div class="agent-preview-overlay" id="agentPreviewOverlay"></div>
-  <div class="agent-preview-box">
-    <div class="agent-preview-bar glass">
-      <span class="agent-preview-title" id="agentPreviewTitle">👁️ Aperçu du site généré</span>
-      <div class="agent-preview-actions">
-        <button type="button" id="agentPreviewNewTab" class="agent-preview-btn" title="Ouvrir dans un nouvel onglet">↗ Onglet</button>
-        <button type="button" id="agentPreviewDownload" class="agent-preview-btn" title="Télécharger le fichier HTML">⬇️ .html</button>
-        <button type="button" id="agentPreviewClose" class="agent-preview-btn agent-preview-close" title="Fermer">✕</button>
-      </div>
-    </div>
-    <iframe id="agentPreviewFrame" class="agent-preview-frame" sandbox="allow-scripts allow-popups allow-forms allow-modals" title="Aperçu du site généré"></iframe>
-  </div>
-</div>
-
-<script src="app.js?v=58"></script>
+<script src="app.js?v=57"></script>
 </body>
 </html>
