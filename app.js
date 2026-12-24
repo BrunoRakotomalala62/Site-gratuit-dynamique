@@ -57,6 +57,7 @@ const API_STATUS_INFINITY = `${API_BASE_INFINITY}/api/status`;
    variables Vercel de l'API, jamais dans le navigateur. */
 const API_BASE_BANSOS = "https://bangsos-gratis-ap.vercel.app";
 const API_URL_BANSOS = `${API_BASE_BANSOS}/api/bansos`;
+const API_URL_BANSOS_CHUNKED = `${API_BASE_BANSOS}/api/bansos/chunked`;
 const DEFAULT_MODEL = "gpt-5.6-luna";
 const LANG = "fr";
 const MAX_IMAGES = 4;
@@ -2869,8 +2870,81 @@ function normalizeBansosResult(data, status, fallbackModel) {
   return { success: true, reply, model, tokens, source: "bansos-api", turns: data.history_turns };
 }
 
+/* AJOUT — Bansos mode DÉCOUPE (gros contenus multi-images).
+   Avec plusieurs pages d'exercices, une seule requête upstream peut dépasser
+   maxDuration de Vercel → l'API découpe : une requête PAR IMAGE (en parallèle),
+   puis recombine toutes les réponses partielles en une réponse finale.
+   Réponse : flux NDJSON (meta → part… → merged) ; on lit les lignes et on
+   récupère l'événement final "merged". Retourne null = repli sur l'appel
+   simple (endpoint absent = ancien déploiement, panne réseau, fusion vide). */
+async function callBansosChunked(text, images, model, uid, timeoutSec) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutSec * 1000);
+  try {
+    const response = await fetch(API_URL_BANSOS_CHUNKED, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/x-ndjson" },
+      body: JSON.stringify({
+        chat: String(text || "").trim() || "Bonjour",
+        model,
+        uid,
+        image_url: images[0], // compat ancienne version de l'API
+        images,
+      }),
+      signal: controller.signal,
+    });
+    // Ancien déploiement sans l'endpoint découpe → repli sur l'appel simple
+    if (response.status === 404 || response.status === 405) return null;
+    if (!response.ok) {
+      let data = null;
+      try { data = await response.json(); } catch (e) { /* corps non JSON */ }
+      const detail = data && (data.detail !== undefined ? data.detail : data.error);
+      const msg = (typeof detail === "string" && detail.trim())
+        ? detail
+        : `Erreur de l'API Bansos (HTTP ${response.status})`;
+      return { success: false, error: msg, model };
+    }
+    if (!response.body) return null;
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "", merged = null;
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      buffer += decoder.decode(chunk.value, { stream: true });
+      let idx;
+      while ((idx = buffer.indexOf("\n")) >= 0) {
+        const line = buffer.slice(0, idx).trim();
+        buffer = buffer.slice(idx + 1);
+        if (!line) continue;
+        let ev = null;
+        try { ev = JSON.parse(line); } catch (e) { continue; }
+        if (ev && ev.type === "merged" && ev.reply) merged = ev;
+      }
+    }
+    if (!merged || typeof merged.reply !== "string" || !merged.reply.trim()) return null;
+    const u = merged.usage || {};
+    const total = Number(u.total_tokens);
+    const tokens = Number.isFinite(total) && total > 0 ? {
+      request: { total, input: Number(u.prompt_tokens), output: Number(u.completion_tokens) },
+    } : null;
+    return { success: true, reply: merged.reply, model, tokens, source: "bansos-chunked", turns: merged.history_turns };
+  } catch (error) {
+    if (error.name === "AbortError") {
+      return {
+        success: false,
+        error: `L'API Bansos a dépassé le délai de ${timeoutSec} secondes (analyse multi-pages très lourde — réessayez ou réduisez le nombre de pages).`,
+        model,
+      };
+    }
+    return null; // panne réseau → repli sur l'appel simple
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function callBansosApi(text, attachments, model, convCtx) {
-  const delay = 120; // secondes — Bansos répond en 8 à 60 s (service gratuit)
+  const delay = 240; // secondes — maxDuration Vercel 300 s côté API (1 image très lourde)
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), delay * 1000);
   const images = (attachments || [])
@@ -2887,6 +2961,14 @@ async function callBansosApi(text, attachments, model, convCtx) {
     try {
       await fetch(`${API_URL_BANSOS}?uid=${encodeURIComponent(bansosUid)}`, { method: "DELETE" });
     } catch (e) { /* noop */ }
+  }
+  // AJOUT — multi-images (pages d'exercices…) : mode DÉCOUPE automatique.
+  // Une requête par image côté API (parallèle), recombinaison finale → évite
+  // de dépasser maxDuration Vercel. Repli automatique sur l'appel simple si
+  // l'endpoint n'est pas encore déployé ou en cas de panne réseau.
+  if (images.length >= 2) {
+    const chunked = await callBansosChunked(text, images, model, bansosUid, 320);
+    if (chunked) return chunked;
   }
   try {
     const response = await fetch(API_URL_BANSOS, {

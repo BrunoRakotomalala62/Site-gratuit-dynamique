@@ -48,7 +48,10 @@ gérée par l'API elle-même : le site transmet un `uid` dérivé de l'identifia
 la conversation (mémoire serveur persistante Redis, jamais doublée côté prompt).
 Les images (URL ou data URL, **jusqu'à 4 par message** — idéal pour les
 exercices multi-pages) passent par le tableau `images`, avec `image_url` en
-compatibilité.
+compatibilité. **Anti-timeout** : dès que ≥ 2 images sont jointes, le site
+utilise automatiquement le mode DÉCOUPE de l'API (`POST /api/bansos/chunked`) —
+une requête par image en parallèle puis recombinaison finale en flux NDJSON —
+et repli transparent sur l'appel simple sinon.
 Supprimer une conversation libère la mémoire Bansos correspondante (DELETE),
 ainsi que « Supprimer toutes les conversations ». La mémoire serveur est aussi
 effacée automatiquement quand le sujet change (détection « 💬 nouveau sujet »,
