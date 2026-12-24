@@ -2813,7 +2813,9 @@ async function callPoeApi(text, attachments, model) {
    historique Redis côté serveur) : l'historique n'est PAS embarqué dans le
    prompt, ce qui évite de doubler la mémoire. POST systématique : aucune
    limite de longueur d'URL (prompts longs, images data:URL acceptées).
-   Une seule image est transmise (la première) : l'API accepte un image_url. */
+   MULTI-IMAGES : jusqu'à 4 images par message (pages d'exercices, documents…)
+   via le tableau `images` (API ≥ déc. 2026) ; `image_url` (1re image) reste
+   envoyé pour compatibilité avec l'ancienne version de l'API. */
 function normalizeBansosResult(data, status, fallbackModel) {
   const model = (data && data.model) || fallbackModel;
   if (!data || typeof data !== "object") {
@@ -2852,7 +2854,10 @@ async function callBansosApi(text, attachments, model) {
   const delay = 120; // secondes — Bansos répond en 8 à 60 s (service gratuit)
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), delay * 1000);
-  const first = (attachments || []).find((a) => a && a.value);
+  const images = (attachments || [])
+    .slice(0, MAX_IMAGES_PER_REQUEST)
+    .map((a) => a && a.value)
+    .filter(Boolean);
   // uid par conversation du site : chaque conversation garde sa propre mémoire
   // serveur Bansos (persistante), sans mélanger les sujets entre conversations.
   const bansosUid = `lumina-${store.activeId || store.uid || "anon"}`;
@@ -2864,7 +2869,9 @@ async function callBansosApi(text, attachments, model) {
         chat: String(text || "").trim() || "Bonjour",
         model,
         uid: bansosUid,
-        ...(first ? { image_url: first.value } : {}),
+        // images : toutes les pièces jointes (multi-pages) ; image_url : 1re
+        // image, conservée pour compatibilité avec l'ancienne version de l'API.
+        ...(images.length ? { image_url: images[0], images } : {}),
       }),
       signal: controller.signal,
     });

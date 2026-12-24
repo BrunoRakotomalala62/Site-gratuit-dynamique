@@ -46,7 +46,9 @@ affiche un message clair tant qu'aucun point n'a été acheté.
 uniquement dans les variables Vercel de cette API. La conversation continue est
 gérée par l'API elle-même : le site transmet un `uid` dérivé de l'identifiant de
 la conversation (mémoire serveur persistante Redis, jamais doublée côté prompt).
-Les images (URL ou data URL, une par message) passent par le même `image_url`.
+Les images (URL ou data URL, **jusqu'à 4 par message** — idéal pour les
+exercices multi-pages) passent par le tableau `images`, avec `image_url` en
+compatibilité.
 Supprimer une conversation libère la mémoire Bansos correspondante (DELETE).
 Les 12 modèles apparaissent aussi dans le sélecteur Vision. Limite Bansos :
 20 requêtes/minute ; réponses en 8 à 60 s (service gratuit).
