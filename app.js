@@ -50,6 +50,13 @@ const API_URL_POE = `${API_BASE_POE}/api/poe`;
 const API_BASE_INFINITY = "https://infinity-router.vercel.app";
 const API_URL_INFINITY = `${API_BASE_INFINITY}/api/chat`;
 const API_STATUS_INFINITY = `${API_BASE_INFINITY}/api/status`;
+
+/* AJOUT — Bansos : API wrapper bangsos-gratis-ap.vercel.app (dépôt
+   bangsos_gratis_ap). 12 modèles gratuits ; conversation continue gérée côté
+   serveur par uid (historique persistant Redis). La clé Bansos reste dans les
+   variables Vercel de l'API, jamais dans le navigateur. */
+const API_BASE_BANSOS = "https://bangsos-gratis-ap.vercel.app";
+const API_URL_BANSOS = `${API_BASE_BANSOS}/api/bansos`;
 const DEFAULT_MODEL = "gpt-5.6-luna";
 const LANG = "fr";
 const MAX_IMAGES = 4;
@@ -105,6 +112,20 @@ const MODELS = {
     ["infinity-minimax", "MiniMax M3 · illimité"],
     ["infinity-claude", "Claude Haiku 5.5 · illimité + Vision + SVG"],
   ],
+  "Bansos · Gratuit ♾️ (12 modèles)": [
+    ["claude-fable-5.2", "Claude Fable 5.2 · rapide"],
+    ["claude-opus-5.5", "Claude Opus 5.5 · avancé + vision"],
+    ["gpt-6.3-astra", "GPT-6.3 Astra · récent + vision"],
+    ["gpt-6.2-sol", "GPT-6.2 Sol · + vision"],
+    ["gemini-4-carbon", "Gemini 4 Carbon · + vision"],
+    ["gemini-4-neon", "Gemini 4 Neon · + vision"],
+    ["qwen4-max", "Qwen 4 Max · + vision"],
+    ["kimi-k3.1-pro", "Kimi K3.1 Pro · + vision"],
+    ["glm-5.4", "GLM 5.4 · + vision"],
+    ["minimax-m4", "MiniMax M4 · + vision"],
+    ["deepseek-v4.1-flash-1017", "DeepSeek V4.1 Flash (1017) · rapide"],
+    ["deepseek-v4.1-flash-1214", "DeepSeek V4.1 Flash (1214) · rapide"],
+  ],
   "🖼️ Images": [
     ["__img_gen__", "🎨 générer une image"],
     ["__img_edit__", "🖌️ modifier une image jointe"],
@@ -156,6 +177,15 @@ const INFINITY_MODEL_MAP = {
 /* Modèles InfinityRouter confirmés par /api/status (vide = groupe masqué). */
 const infinityReady = new Set();
 
+/* AJOUT — Bansos : 12 modèles gratuits via wrapper Vercel. La continuité de
+   conversation est gérée par l'API elle-même (uid par conversation du site,
+   historique Redis côté serveur) : le prompt n'embarque jamais l'historique. */
+const BANSOS_MODELS = new Set([
+  "claude-fable-5.2", "claude-opus-5.5", "gpt-6.3-astra", "gpt-6.2-sol",
+  "gemini-4-carbon", "gemini-4-neon", "qwen4-max", "kimi-k3.1-pro",
+  "glm-5.4", "minimax-m4", "deepseek-v4.1-flash-1017", "deepseek-v4.1-flash-1214",
+]);
+
 /* Modèles compatibles IMAGE (vision) : gpt-5.6-luna (API historique),
    Mercury via mercury-decide, GLM 4.6V et Dots3-Note via ZenMux, Poe et Lumo. */
 const VISION_MODELS = new Set([
@@ -164,6 +194,7 @@ const VISION_MODELS = new Set([
   "z-ai/glm-4.6v-flash-free", "dots-studio/dots3-note-prev",
   "lumo-max", "lumo",
   "gemma-4-31b", "gemma-4-26b-a4b-el", "nova-lite-1.0", "nova-lite-2", POE_VIDEO_MODEL,
+  ...BANSOS_MODELS,
 ]);
 
 /* Modèles servis par l'API ChatiPro (API_URL_3). */
@@ -1654,7 +1685,8 @@ function populateVisionSelect() {
   for (const v of ["gpt-5.6-luna", "mercury-3",
                    "z-ai/glm-4.6v-flash-free", "dots-studio/dots3-note-prev",
                    "lumo-max", "lumo",
-                   "gemma-4-31b", "gemma-4-26b-a4b-el", "nova-lite-1.0", "nova-lite-2"]) {
+                   "gemma-4-31b", "gemma-4-26b-a4b-el", "nova-lite-1.0", "nova-lite-2",
+                   "gpt-6.2-sol", "gemini-4-carbon", "claude-opus-5.5", "qwen4-max"]) {
     if (seen.has(v)) continue;
     seen.add(v);
     const opt = document.createElement("option");
@@ -1739,6 +1771,12 @@ function selectConversation(id) {
 }
 
 function deleteConversation(id) {
+  // AJOUT Bansos : libère la mémoire serveur (Redis) de cette conversation.
+  // Fire-and-forget : l'échec éventuel n'affecte jamais la suppression locale.
+  try {
+    const bansosUid = `lumina-${id}`;
+    fetch(`${API_URL_BANSOS}?uid=${encodeURIComponent(bansosUid)}`, { method: "DELETE" }).catch(() => {});
+  } catch (e) { /* noop */ }
   store.history = store.history.filter((c) => c.id !== id);
   if (store.activeId === id) {
     store.activeId = store.history.length ? store.history[0].id : null;
@@ -2204,7 +2242,8 @@ async function sendMessage(text, attachments) {
     const chatFreeGptHandles =
       !UAI_MODELS.has(effForApi) && !CHATI_MODELS.has(effForApi) &&
       !LUMO_MODELS.has(effForApi) && !MERCURY_MODELS.has(effForApi) &&
-      !ZENMUX_MODELS.has(effForApi) && !POE_MODELS.has(effForApi);
+      !ZENMUX_MODELS.has(effForApi) && !POE_MODELS.has(effForApi) &&
+      !BANSOS_MODELS.has(effForApi); // AJOUT : mémoire gérée côté serveur Bansos (uid), prompt non enrichi côté client
     const firstMsg = !(conv.messages || []).some((m) => m.role === "assistant");
 
     if (chatFreeGptHandles) {
@@ -2767,6 +2806,84 @@ async function callPoeApi(text, attachments, model) {
   }
 }
 
+/* ---------- AJOUT — Bansos : API bangsos-gratis-ap.vercel.app ----------
+   POST /api/bansos { chat, model, uid, image_url? }
+   Réponse : { success, uid, model, reply, usage, history_turns, has_image, timestamp }
+   La conversation continue est gérée par l'API (uid = conversation du site,
+   historique Redis côté serveur) : l'historique n'est PAS embarqué dans le
+   prompt, ce qui évite de doubler la mémoire. POST systématique : aucune
+   limite de longueur d'URL (prompts longs, images data:URL acceptées).
+   Une seule image est transmise (la première) : l'API accepte un image_url. */
+function normalizeBansosResult(data, status, fallbackModel) {
+  const model = (data && data.model) || fallbackModel;
+  if (!data || typeof data !== "object") {
+    return { success: false, error: `Réponse invalide de l'API Bansos (HTTP ${status})`, model };
+  }
+  if (status < 200 || status >= 300 || data.success !== true) {
+    let detail = data.detail !== undefined ? data.detail : data.error;
+    if (detail && typeof detail === "object") detail = detail.error || detail.detail || JSON.stringify(detail);
+    let msg = (typeof detail === "string" && detail.trim()) ? detail : `Erreur de l'API Bansos (HTTP ${status})`;
+    if (status === 429 || /rate limit|RPM|trop de requ/i.test(msg)) {
+      msg = "Limite Bansos atteinte (20 requêtes/min). Attendez quelques secondes puis réessayez.";
+    }
+    if (/queue|satur|occupé/i.test(msg)) {
+      msg = "Bansos est momentanément saturé (file d'attente pleine). Réessayez dans quelques secondes.";
+    }
+    return { success: false, error: msg, model };
+  }
+  const reply = data.reply;
+  if (typeof reply !== "string" || !reply.trim()) {
+    return { success: false, error: "L'API Bansos a renvoyé une réponse vide.", model };
+  }
+  const u = data.usage || {};
+  const total = Number(u.total_tokens);
+  const tokens = Number.isFinite(total) && total > 0 ? {
+    request: {
+      total,
+      input: Number(u.prompt_tokens),
+      output: Number(u.completion_tokens),
+    },
+    chat: { reasoning: Number(u.completion_tokens_details && u.completion_tokens_details.reasoning_tokens) },
+  } : null;
+  return { success: true, reply, model, tokens, source: "bansos-api", turns: data.history_turns };
+}
+
+async function callBansosApi(text, attachments, model) {
+  const delay = 120; // secondes — Bansos répond en 8 à 60 s (service gratuit)
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), delay * 1000);
+  const first = (attachments || []).find((a) => a && a.value);
+  // uid par conversation du site : chaque conversation garde sa propre mémoire
+  // serveur Bansos (persistante), sans mélanger les sujets entre conversations.
+  const bansosUid = `lumina-${store.activeId || store.uid || "anon"}`;
+  try {
+    const response = await fetch(API_URL_BANSOS, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({
+        chat: String(text || "").trim() || "Bonjour",
+        model,
+        uid: bansosUid,
+        ...(first ? { image_url: first.value } : {}),
+      }),
+      signal: controller.signal,
+    });
+    let data = null;
+    try { data = await response.json(); } catch (e) { /* corps non JSON */ }
+    return normalizeBansosResult(data, response.status, model);
+  } catch (error) {
+    return {
+      success: false,
+      error: error.name === "AbortError"
+        ? `L'API Bansos a dépassé le délai de ${delay} secondes (service gratuit parfois saturé — réessayez).`
+        : `Impossible de joindre l'API Bansos : ${error.message || "erreur réseau"}`,
+      model,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function callApi(text, attachments, modelOverride, convCtx) {
   const hasImages = (attachments || []).length > 0;
   // Vision (image jointe) : modèle compatible image si le modèle texte
@@ -2818,6 +2935,7 @@ async function callApi(text, attachments, modelOverride, convCtx) {
   if (useMercury) return await callMercuryApi(promptText, imgs, model);
   if (useZemux) return await callZemuxApi(promptText, imgs, model);
   if (POE_MODELS.has(model)) return await callPoeApi(promptText, imgs, model); // AJOUT
+  if (BANSOS_MODELS.has(model)) return await callBansosApi(promptText, imgs, model); // AJOUT
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 90000);

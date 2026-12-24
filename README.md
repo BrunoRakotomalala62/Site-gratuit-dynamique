@@ -36,6 +36,21 @@ les photos mémorisées : aucun `uid` n'est envoyé, pour ne pas doubler l'histo
 `grok-imagine-video` demande plus de points que le crédit Poe gratuit ; le site
 affiche un message clair tant qu'aucun point n'a été acheté.
 
+**AJOUT (Bansos · 12 modèles gratuits)** : le groupe *« Bansos · Gratuit ♾️
+(12 modèles) »* propose `claude-fable-5.2`, `claude-opus-5.5`, `gpt-6.3-astra`,
+`gpt-6.2-sol`, `gemini-4-carbon`, `gemini-4-neon`, `qwen4-max`, `kimi-k3.1-pro`,
+`glm-5.4`, `minimax-m4`, `deepseek-v4.1-flash-1017` et
+`deepseek-v4.1-flash-1214`, routés vers
+[`bangsos_gratis_ap`](https://github.com/BrunoRakotomalala62/bangsos_gratis_ap)
+(`POST https://bangsos-gratis-ap.vercel.app/api/bansos`). La clé Bansos reste
+uniquement dans les variables Vercel de cette API. La conversation continue est
+gérée par l'API elle-même : le site transmet un `uid` dérivé de l'identifiant de
+la conversation (mémoire serveur persistante Redis, jamais doublée côté prompt).
+Les images (URL ou data URL, une par message) passent par le même `image_url`.
+Supprimer une conversation libère la mémoire Bansos correspondante (DELETE).
+Les 12 modèles apparaissent aussi dans le sélecteur Vision. Limite Bansos :
+20 requêtes/minute ; réponses en 8 à 60 s (service gratuit).
+
 **État des modèles (vérifié le 2026-12-23)** : chaque modèle du menu a été interrogé
 en production.
 - *UnlimitedAI* (8 modèles) : retiré du menu, unlimitedai.org exige maintenant une
