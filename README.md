@@ -92,9 +92,9 @@ modèles vision). Les images sont envoyées en base64 ou par URL à l'API
 correspondante.
 
 **AJOUT (API ChatiPro)** : le groupe *« ChatiPro (chati.pro) »* ajoute
-10 modèles (gemini 3.5 flash, gpt-5.4 nano, claude 3 haiku, deepseek v4
-flash, qwen 3.5 flash, nemotron 3, glm-4.7, minimax m2.7, mistral small,
-llama 4 maverick) routés vers `https://chatipro.vercel.app/api/chat`, plus
+7 modèles vérifiés sur `https://chati.pro/v1/models` (2026-12-26 : GPT-6 Luna,
+Gemini 3.1 Flash-Lite, Claude Haiku 5.5, DeepSeek V4.1 Flash, Qwen 3.7 Flash,
+Llama 4 Scout, Mistral Small) routés vers `https://chatipro.vercel.app/api/chat`, plus
 deux nouvelles fonctionnalités dans le composer :
 - 🎨 **Génération d'image** (bouton 🎨) : le prompt est envoyé à
   `https://chatipro.vercel.app/api/image`, l'image générée s'affiche dans le chat ;

@@ -14,7 +14,7 @@ const API_URL = `${API_BASE}/api/chat`;
 const API_BASE_2 = "https://bon-api-fiable.vercel.app";
 const API_URL_2 = `${API_BASE_2}/api/chat`;
 
-/* AJOUT — API Chatipro (chati.pro) : chat (10 modèles), génération d'image
+/* AJOUT — API Chatipro (chati.pro) : chat (7 modèles), génération d'image
    et image-to-image. L'API historique et l'API UnlimitedAI restent intactes. */
 const API_BASE_3 = "https://chatipro.vercel.app";
 const API_URL_3 = `${API_BASE_3}/api/chat`;
@@ -93,16 +93,13 @@ const MODELS = {
     ["grok-imagine-video", "🎬 Grok Imagine Video · crédit Poe requis"],
   ],
   "ChatiPro": [
-    ["gemini-3.1-flash-lite", "gemini 3.5 flash"],
-    ["openai/gpt-5.4-nano", "gpt-5.4 nano"],
-    ["anthropic/claude-3-haiku", "claude 3 haiku"],
-    ["deepseek/deepseek-v4-flash", "deepseek v4 flash"],
-    ["qwen/qwen3.5-flash-02-23", "qwen 3.5 flash"],
-    ["nvidia/nemotron-3-super-120b-a12b", "nemotron 3 super"],
-    ["z-ai/glm-4.7-flash", "glm-4.7 flash"],
-    ["minimax/minimax-m2.7", "minimax m2.7"],
-    ["mistralai/mistral-small-2603", "mistral small"],
-    ["meta-llama/llama-4-maverick", "llama 4 maverick"],
+    ["gpt-6-luna", "GPT-6 Luna · smart"],
+    ["gemini-3.1-flash-lite", "Gemini 3.1 Flash-Lite · rapide"],
+    ["anthropic/claude-haiku-5.5", "Claude Haiku 5.5 · naturel"],
+    ["deepseek/deepseek-v4.1-flash", "DeepSeek V4.1 Flash · documents longs"],
+    ["qwen/qwen3.7-flash", "Qwen 3.7 Flash · contexte énorme"],
+    ["meta-llama/llama-4-scout", "Llama 4 Scout · open-source"],
+    ["mistralai/mistral-small-2603", "Mistral Small · européen"],
   ],
   "Lumo (Proton)": [
     ["lumo-max", "Lumo 2.0 Max"],
@@ -200,11 +197,9 @@ const VISION_MODELS = new Set([
 
 /* Modèles servis par l'API ChatiPro (API_URL_3). */
 const CHATI_MODELS = new Set([
-  "gemini-3.1-flash-lite", "openai/gpt-5.4-nano", "anthropic/claude-3-haiku",
-  "deepseek/deepseek-v4-flash", "qwen/qwen3.5-flash-02-23",
-  "nvidia/nemotron-3-super-120b-a12b", "z-ai/glm-4.7-flash",
-  "minimax/minimax-m2.7", "mistralai/mistral-small-2603",
-  "meta-llama/llama-4-maverick",
+  "gpt-6-luna", "gemini-3.1-flash-lite", "anthropic/claude-haiku-5.5",
+  "deepseek/deepseek-v4.1-flash", "qwen/qwen3.7-flash",
+  "meta-llama/llama-4-scout", "mistralai/mistral-small-2603",
 ]);
 
 /* Modèles « image » ChatiPro — entrées spéciales du sélecteur : la génération
