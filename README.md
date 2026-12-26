@@ -64,6 +64,29 @@ Les 12 modèles apparaissent aussi dans le sélecteur Vision. Limite Bansos :
 une mémoire Bansos sans activité s'efface d'elle-même après 7 jours (TTL
 serveur).
 
+**AJOUT (FreeModel · 6 modèles gratuits via le même wrapper)** : le groupe
+*« FreeModel · Gratuit ♾️ (6 modèles) »* propose `claude-haiku-5.5`,
+`gpt-6.2-astra`, `gpt-6-luna`, `grok-4.7`, `glm-5.3-flash` et
+`deepseek-v4.1-flash-1017`, routés vers le **même wrapper**
+[`bangsos_gratis_ap`](https://github.com/BrunoRakotomalala62/bangsos_gratis_ap)
+via son alias `POST https://bangsos-gratis-ap.vercel.app/api/freemodel` (le
+fournisseur FreeModel ; corps avec `provider: "freemodel"`). La clé FreeModel
+reste uniquement dans les variables Vercel de l'API wrapper
+(`FREEMODEL_API_KEYS`, en parallèle de `BANSOS_API_KEYS` qui est conservée
+intacte) : le navigateur n'envoie **aucune clé**. Les clés de menu sont
+préfixées `fm-` pour éviter les collisions d'identifiants avec Bansos et
+ChatiPro (ex. `deepseek-v4.1-flash-1017`, `gpt-6-luna`) ; le site traduit vers
+l'identifiant réel FreeModel avant l'appel. Même contrat que Bansos :
+mémoire de conversation côté serveur par `uid`, images URL ou data URL,
+**mode découpé automatique** dès 2 images (`POST /api/freemodel/chunked`),
+reset à l'effacement de conversation ou sur « 💬 nouveau sujet ». 5 des 6
+modèles lisent les images (tous sauf `glm-5.3-flash`) et apparaissent dans le
+sélecteur Vision. Limite FreeModel : 30 requêtes/minute, quota gratuit
+1 000 000 tokens/mois ; réponses en 3 à 20 s. Les modèles payants FreeModel
+(Claude Opus/Sonnet, GPT-6.2 Sol, etc.) répondent côté API par un 403
+« upgrade_required » et ne sont volontairement pas proposés dans le menu. Test
+unitaire : `node test-freemodel.js` (18 contrôles, fetch simulé).
+
 **État des modèles (vérifié le 2026-12-23)** : chaque modèle du menu a été interrogé
 en production.
 - *UnlimitedAI* (8 modèles) : retiré du menu, unlimitedai.org exige maintenant une

@@ -58,6 +58,17 @@ const API_STATUS_INFINITY = `${API_BASE_INFINITY}/api/status`;
 const API_BASE_BANSOS = "https://bangsos-gratis-ap.vercel.app";
 const API_URL_BANSOS = `${API_BASE_BANSOS}/api/bansos`;
 const API_URL_BANSOS_CHUNKED = `${API_BASE_BANSOS}/api/bansos/chunked`;
+
+/* AJOUT — FreeModel via le MEME wrapper (bangsos-gratis-ap) : les cles
+   FREEMODEL_API_KEYS restent dans les variables Vercel de l'API wrapper
+   (a cote de BANSOS_API_KEYS, qui est conservee intacte). L'alias
+   /api/freemodel fixe le fournisseur cote serveur ; le site peut aussi
+   passer ?provider=freemodel sur /api/bansos. Les modeles ci-dessous sont
+   preheses "fm-" dans le menu pour ne pas collisionner avec les entrees
+   Bansos/ChatiPro de memes ids (deepseek-v4.1-flash-1017, gpt-6-luna) :
+   le routage retrouve l'id reel via FREEMODEL_MODEL_MAP. */
+const API_URL_FREEMODEL = `${API_BASE_BANSOS}/api/freemodel`;
+const API_URL_FREEMODEL_CHUNKED = `${API_BASE_BANSOS}/api/freemodel/chunked`;
 const DEFAULT_MODEL = "gpt-5.6-luna";
 const LANG = "fr";
 const MAX_IMAGES = 4;
@@ -124,6 +135,14 @@ const MODELS = {
     ["deepseek-v4.1-flash-1017", "DeepSeek V4.1 Flash (1017) · rapide"],
     ["deepseek-v4.1-flash-1214", "DeepSeek V4.1 Flash (1214) · rapide"],
   ],
+  "FreeModel · Gratuit ♾️ (6 modèles)": [
+    ["fm-claude-haiku-5.5", "Claude Haiku 5.5 · gratuit + vision"],
+    ["fm-gpt-6.2-astra", "GPT-6.2 Astra · gratuit + vision"],
+    ["fm-gpt-6-luna", "GPT-6 Luna · gratuit + vision"],
+    ["fm-grok-4.7", "Grok 4.7 · gratuit + vision"],
+    ["fm-glm-5.3-flash", "GLM-5.3 Flash · gratuit, texte seul"],
+    ["fm-deepseek-v4.1-flash-1017", "DeepSeek V4.1 Flash (1017) · gratuit + vision"],
+  ],
   "🖼️ Images": [
     ["__img_gen__", "🎨 générer une image"],
     ["__img_edit__", "🖌️ modifier une image jointe"],
@@ -184,6 +203,28 @@ const BANSOS_MODELS = new Set([
   "glm-5.4", "minimax-m4", "deepseek-v4.1-flash-1017", "deepseek-v4.1-flash-1214",
 ]);
 
+/* AJOUT — FreeModel (via wrapper, cles FREEMODEL_* cote serveur) : les
+   6 modeles du plan gratuit, verifies en reel le 26/12/2026. Cles de menu
+   prefixees "fm-" (ids reels dans FREEMODEL_MODEL_MAP) pour eviter les
+   collisions avec Bansos (deepseek-v4.1-flash-1017) et ChatiPro (gpt-6-luna).
+   glm-5.3-flash est le seul sans vision sur les 6. */
+const FREEMODEL_MODELS = new Set([
+  "fm-claude-haiku-5.5", "fm-gpt-6.2-astra", "fm-gpt-6-luna",
+  "fm-grok-4.7", "fm-glm-5.3-flash", "fm-deepseek-v4.1-flash-1017",
+]);
+const FREEMODEL_MODEL_MAP = {
+  "fm-claude-haiku-5.5": "claude-haiku-5.5",
+  "fm-gpt-6.2-astra": "gpt-6.2-astra",
+  "fm-gpt-6-luna": "gpt-6-luna",
+  "fm-grok-4.7": "grok-4.7",
+  "fm-glm-5.3-flash": "glm-5.3-flash",
+  "fm-deepseek-v4.1-flash-1017": "deepseek-v4.1-flash-1017",
+};
+const FREEMODEL_VISION_MODELS = new Set([
+  "fm-claude-haiku-5.5", "fm-gpt-6.2-astra", "fm-gpt-6-luna",
+  "fm-grok-4.7", "fm-deepseek-v4.1-flash-1017",
+]);
+
 /* Modèles compatibles IMAGE (vision) : gpt-5.6-luna (API historique),
    Mercury via mercury-decide, GLM 4.6V et Dots3-Note via ZenMux, Poe et Lumo. */
 const VISION_MODELS = new Set([
@@ -193,6 +234,7 @@ const VISION_MODELS = new Set([
   "lumo-max", "lumo",
   "gemma-4-31b", "gemma-4-26b-a4b-el", "nova-lite-1.0", "nova-lite-2", POE_VIDEO_MODEL,
   ...BANSOS_MODELS,
+  ...FREEMODEL_VISION_MODELS,
 ]);
 
 /* Modèles servis par l'API ChatiPro (API_URL_3). */
@@ -1682,7 +1724,9 @@ function populateVisionSelect() {
                    "z-ai/glm-4.6v-flash-free", "dots-studio/dots3-note-prev",
                    "lumo-max", "lumo",
                    "gemma-4-31b", "gemma-4-26b-a4b-el", "nova-lite-1.0", "nova-lite-2",
-                   "gpt-6.2-sol", "gemini-4-carbon", "claude-opus-5.5", "qwen4-max"]) {
+                   "gpt-6.2-sol", "gemini-4-carbon", "claude-opus-5.5", "qwen4-max",
+                   "fm-deepseek-v4.1-flash-1017", "fm-claude-haiku-5.5",
+                   "fm-gpt-6-luna", "fm-grok-4.7", "fm-gpt-6.2-astra"]) {
     if (seen.has(v)) continue;
     seen.add(v);
     const opt = document.createElement("option");
@@ -2247,7 +2291,7 @@ async function sendMessage(text, attachments) {
       !UAI_MODELS.has(effForApi) && !CHATI_MODELS.has(effForApi) &&
       !LUMO_MODELS.has(effForApi) && !MERCURY_MODELS.has(effForApi) &&
       !ZENMUX_MODELS.has(effForApi) && !POE_MODELS.has(effForApi) &&
-      !BANSOS_MODELS.has(effForApi); // AJOUT : mémoire gérée côté serveur Bansos (uid), prompt non enrichi côté client
+      !BANSOS_MODELS.has(effForApi) && !FREEMODEL_MODELS.has(effForApi); // AJOUT : mémoire gérée côté serveur wrapper (Bansos/FreeModel, uid), prompt non enrichi
     const firstMsg = !(conv.messages || []).some((m) => m.role === "assistant");
 
     if (chatFreeGptHandles) {
@@ -2268,19 +2312,19 @@ async function sendMessage(text, attachments) {
       if (cont.kind === "follow" && cont.prompt) {
         // AJOUT Bansos : la mémoire est déjà côté serveur (uid) → on garde le
         // texte original, sans doubler l'historique dans le prompt.
-        if (!BANSOS_MODELS.has(selForApi)) sendText = cont.prompt;
+        if (!BANSOS_MODELS.has(selForApi) && !FREEMODEL_MODELS.has(selForApi)) sendText = cont.prompt;
         contNote = "🔁 suite de la conversation";
       } else if (cont.kind === "new") {
         contNote = "💬 nouveau sujet";
         // AJOUT Bansos : nouveau sujet → la mémoire serveur de l'ancien sujet
         // est effacée (DELETE uid) avant l'envoi, pour repartir de zéro.
-        if (BANSOS_MODELS.has(selForApi)) convCtx = { bansosReset: true };
+        if (BANSOS_MODELS.has(selForApi) || FREEMODEL_MODELS.has(selForApi)) convCtx = { bansosReset: true };
       }
       if (figNote) sendText += figNote;
     }
     // AJOUT Bansos : nouvelles pièces jointes (photos) ou PDF = nouveau sujet
     // (même règle que le reset de chat-free-gpt) → mémoire serveur effacée.
-    if (BANSOS_MODELS.has(effForApi) &&
+    if ((BANSOS_MODELS.has(effForApi) || FREEMODEL_MODELS.has(effForApi)) &&
         ((attachments && attachments.length) || (store.pdfs && store.pdfs.length))) {
       convCtx = { bansosReset: true };
     }
@@ -2831,26 +2875,28 @@ async function callPoeApi(text, attachments, model) {
    MULTI-IMAGES : jusqu'à 4 images par message (pages d'exercices, documents…)
    via le tableau `images` (API ≥ déc. 2026) ; `image_url` (1re image) reste
    envoyé pour compatibilité avec l'ancienne version de l'API. */
-function normalizeBansosResult(data, status, fallbackModel) {
+function normalizeBansosResult(data, status, fallbackModel, sourceLabel = "Bansos") {
   const model = (data && data.model) || fallbackModel;
   if (!data || typeof data !== "object") {
-    return { success: false, error: `Réponse invalide de l'API Bansos (HTTP ${status})`, model };
+    return { success: false, error: `Réponse invalide de l'API ${sourceLabel} (HTTP ${status})`, model };
   }
   if (status < 200 || status >= 300 || data.success !== true) {
     let detail = data.detail !== undefined ? data.detail : data.error;
     if (detail && typeof detail === "object") detail = detail.error || detail.detail || JSON.stringify(detail);
     let msg = (typeof detail === "string" && detail.trim()) ? detail : `Erreur de l'API Bansos (HTTP ${status})`;
     if (status === 429 || /rate limit|RPM|trop de requ/i.test(msg)) {
-      msg = "Limite Bansos atteinte (20 requêtes/min). Attendez quelques secondes puis réessayez.";
+      msg = sourceLabel === "FreeModel"
+        ? "Limite FreeModel atteinte (30 requêtes/min sur le plan gratuit). Attendez quelques secondes puis réessayez."
+        : "Limite Bansos atteinte (20 requêtes/min). Attendez quelques secondes puis réessayez.";
     }
     if (/queue|satur|occupé/i.test(msg)) {
-      msg = "Bansos est momentanément saturé (file d'attente pleine). Réessayez dans quelques secondes.";
+      msg = `${sourceLabel} est momentanément saturé (file d'attente pleine). Réessayez dans quelques secondes.`;
     }
     return { success: false, error: msg, model };
   }
   const reply = data.reply;
   if (typeof reply !== "string" || !reply.trim()) {
-    return { success: false, error: "L'API Bansos a renvoyé une réponse vide.", model };
+    return { success: false, error: `L'API ${sourceLabel} a renvoyé une réponse vide.`, model };
   }
   const u = data.usage || {};
   const total = Number(u.total_tokens);
@@ -2862,7 +2908,7 @@ function normalizeBansosResult(data, status, fallbackModel) {
     },
     chat: { reasoning: Number(u.completion_tokens_details && u.completion_tokens_details.reasoning_tokens) },
   } : null;
-  return { success: true, reply, model, tokens, source: "bansos-api", turns: data.history_turns };
+  return { success: true, reply, model, tokens, source: sourceLabel === "FreeModel" ? "freemodel-api" : "bansos-api", turns: data.history_turns };
 }
 
 /* AJOUT — Bansos mode DÉCOUPE (gros contenus multi-images).
@@ -2872,11 +2918,11 @@ function normalizeBansosResult(data, status, fallbackModel) {
    Réponse : flux NDJSON (meta → part… → merged) ; on lit les lignes et on
    récupère l'événement final "merged". Retourne null = repli sur l'appel
    simple (endpoint absent = ancien déploiement, panne réseau, fusion vide). */
-async function callBansosChunked(text, images, model, uid, timeoutSec) {
+async function callBansosChunked(text, images, model, uid, timeoutSec, chunkedUrl = API_URL_BANSOS_CHUNKED, sourceLabel = "Bansos") {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutSec * 1000);
   try {
-    const response = await fetch(API_URL_BANSOS_CHUNKED, {
+    const response = await fetch(chunkedUrl, {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "application/x-ndjson" },
       body: JSON.stringify({
@@ -2896,7 +2942,7 @@ async function callBansosChunked(text, images, model, uid, timeoutSec) {
       const detail = data && (data.detail !== undefined ? data.detail : data.error);
       const msg = (typeof detail === "string" && detail.trim())
         ? detail
-        : `Erreur de l'API Bansos (HTTP ${response.status})`;
+        : `Erreur de l'API ${sourceLabel} (HTTP ${response.status})`;
       return { success: false, error: msg, model };
     }
     if (!response.body) return null;
@@ -2923,12 +2969,12 @@ async function callBansosChunked(text, images, model, uid, timeoutSec) {
     const tokens = Number.isFinite(total) && total > 0 ? {
       request: { total, input: Number(u.prompt_tokens), output: Number(u.completion_tokens) },
     } : null;
-    return { success: true, reply: merged.reply, model, tokens, source: "bansos-chunked", turns: merged.history_turns };
+    return { success: true, reply: merged.reply, model, tokens, source: sourceLabel === "FreeModel" ? "freemodel-chunked" : "bansos-chunked", turns: merged.history_turns };
   } catch (error) {
     if (error.name === "AbortError") {
       return {
         success: false,
-        error: `L'API Bansos a dépassé le délai de ${timeoutSec} secondes (analyse multi-pages très lourde — réessayez ou réduisez le nombre de pages).`,
+        error: `L'API ${sourceLabel} a dépassé le délai de ${timeoutSec} secondes (analyse multi-pages très lourde — réessayez ou réduisez le nombre de pages).`,
         model,
       };
     }
@@ -2938,8 +2984,11 @@ async function callBansosChunked(text, images, model, uid, timeoutSec) {
   }
 }
 
-async function callBansosApi(text, attachments, model, convCtx) {
+async function callBansosApi(text, attachments, model, convCtx, opts = {}) {
   const delay = 240; // secondes — maxDuration Vercel 300 s côté API (1 image très lourde)
+  const apiUrl = opts.url || API_URL_BANSOS;
+  const chunkedUrl = opts.chunkedUrl || API_URL_BANSOS_CHUNKED;
+  const sourceLabel = opts.sourceLabel || "Bansos";
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), delay * 1000);
   const images = (attachments || [])
@@ -2954,7 +3003,7 @@ async function callBansosApi(text, attachments, model, convCtx) {
   // si l'API est injoignable, la mémoire est simplement conservée.
   if (convCtx && convCtx.bansosReset) {
     try {
-      await fetch(`${API_URL_BANSOS}?uid=${encodeURIComponent(bansosUid)}`, { method: "DELETE" });
+      await fetch(`${apiUrl}?uid=${encodeURIComponent(bansosUid)}`, { method: "DELETE" });
     } catch (e) { /* noop */ }
   }
   // AJOUT — multi-images (pages d'exercices…) : mode DÉCOUPE automatique.
@@ -2962,17 +3011,18 @@ async function callBansosApi(text, attachments, model, convCtx) {
   // de dépasser maxDuration Vercel. Repli automatique sur l'appel simple si
   // l'endpoint n'est pas encore déployé ou en cas de panne réseau.
   if (images.length >= 2) {
-    const chunked = await callBansosChunked(text, images, model, bansosUid, 320);
+    const chunked = await callBansosChunked(text, images, model, bansosUid, 320, chunkedUrl, sourceLabel);
     if (chunked) return chunked;
   }
   try {
-    const response = await fetch(API_URL_BANSOS, {
+    const response = await fetch(apiUrl, {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "application/json" },
       body: JSON.stringify({
         chat: String(text || "").trim() || "Bonjour",
         model,
         uid: bansosUid,
+        ...(opts.providerBody ? { provider: opts.providerBody } : {}),
         // images : toutes les pièces jointes (multi-pages) ; image_url : 1re
         // image, conservée pour compatibilité avec l'ancienne version de l'API.
         ...(images.length ? { image_url: images[0], images } : {}),
@@ -2981,18 +3031,36 @@ async function callBansosApi(text, attachments, model, convCtx) {
     });
     let data = null;
     try { data = await response.json(); } catch (e) { /* corps non JSON */ }
-    return normalizeBansosResult(data, response.status, model);
+    return normalizeBansosResult(data, response.status, model, sourceLabel);
   } catch (error) {
     return {
       success: false,
       error: error.name === "AbortError"
-        ? `L'API Bansos a dépassé le délai de ${delay} secondes (service gratuit parfois saturé — réessayez).`
-        : `Impossible de joindre l'API Bansos : ${error.message || "erreur réseau"}`,
+        ? `L'API ${sourceLabel} a dépassé le délai de ${delay} secondes (service gratuit parfois saturé — réessayez).`
+        : `Impossible de joindre l'API ${sourceLabel} : ${error.message || "erreur réseau"}`,
       model,
     };
   } finally {
     clearTimeout(timer);
   }
+}
+
+/* AJOUT — FreeModel via le wrapper (alias /api/freemodel, cles FREEMODEL_*
+   cote serveur) : meme contrat que Bansos (memoire uid serveur, images,
+   mode decoupe multi-images). La cle de menu prefixee "fm-..." est traduite
+   en id reel FreeModel avant l'appel, puis restauree dans le resultat pour
+   que les continuations retombent sur FreeModel (et non Bansos/ChatiPro,
+   qui partagent certains ids reels). */
+async function callFreeModelApi(text, attachments, modelKey, convCtx) {
+  const realModel = FREEMODEL_MODEL_MAP[modelKey] || modelKey;
+  const res = await callBansosApi(text, attachments, realModel, convCtx, {
+    url: API_URL_FREEMODEL,
+    chunkedUrl: API_URL_FREEMODEL_CHUNKED,
+    sourceLabel: "FreeModel",
+    providerBody: "freemodel",
+  });
+  if (res && res.model === realModel) res.model = modelKey;
+  return res;
 }
 
 async function callApi(text, attachments, modelOverride, convCtx) {
@@ -3047,6 +3115,7 @@ async function callApi(text, attachments, modelOverride, convCtx) {
   if (useZemux) return await callZemuxApi(promptText, imgs, model);
   if (POE_MODELS.has(model)) return await callPoeApi(promptText, imgs, model); // AJOUT
   if (BANSOS_MODELS.has(model)) return await callBansosApi(promptText, imgs, model, convCtx); // AJOUT
+  if (FREEMODEL_MODELS.has(model)) return await callFreeModelApi(promptText, imgs, model, convCtx); // AJOUT FreeModel (via wrapper)
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 90000);
@@ -3975,6 +4044,9 @@ window.Lumina = {
   zenmuxModels: [...ZENMUX_MODELS],
   normalizePoeResult, poeModels: [...POE_MODELS],
   visionModels: [...VISION_MODELS],
+  freemodelModels: [...FREEMODEL_MODELS],
+  freemodelModelMap: { ...FREEMODEL_MODEL_MAP },
+  normalizeBansosResult, callFreeModelApi,
 };
 
 // Affichage des erreurs JS (débogage à distance)
