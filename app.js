@@ -132,8 +132,8 @@ const MODELS = {
     ["kimi-k3.1-pro", "Kimi K3.1 Pro · + vision"],
     ["glm-5.4", "GLM 5.4 · + vision"],
     ["minimax-m4", "MiniMax M4 · + vision"],
-    ["deepseek-v4.1-flash-1017", "DeepSeek V4.1 Flash (1017) · rapide"],
-    ["deepseek-v4.1-flash-1214", "DeepSeek V4.1 Flash (1214) · rapide"],
+    ["deepseek-v4.1-flash-1017", "DeepSeek V4.1 Flash (1017) · rapide + vision"],
+    ["deepseek-v4.1-flash-1214", "DeepSeek V4.1 Flash (1214) · rapide + vision"],
   ],
   "FreeModel · Gratuit ♾️ (6 modèles)": [
     ["fm-claude-haiku-5.5", "Claude Haiku 5.5 · gratuit + vision"],
@@ -1725,6 +1725,7 @@ function populateVisionSelect() {
                    "lumo-max", "lumo",
                    "gemma-4-31b", "gemma-4-26b-a4b-el", "nova-lite-1.0", "nova-lite-2",
                    "gpt-6.2-sol", "gemini-4-carbon", "claude-opus-5.5", "qwen4-max",
+                   "deepseek-v4.1-flash-1017",
                    "fm-deepseek-v4.1-flash-1017", "fm-claude-haiku-5.5",
                    "fm-gpt-6-luna", "fm-grok-4.7", "fm-gpt-6.2-astra"]) {
     if (seen.has(v)) continue;
@@ -2262,13 +2263,42 @@ async function sendMessage(text, attachments) {
   const toSend = resolveSendImages(attachments, conv, { figure: true }).map((a) => ({ ...a }));
   await fitAttachmentsToBudget(toSend, BODY_BUDGET, BODY_COMBOS, PER_IMAGE_BODY);
 
+  // AJOUT — Vision PDF (court document) : les pages du/des document(s) PDF
+  // joints rendues en images (voir addPdfFiles) sont jointes à la demande.
+  // Les modèles VISION lisent le PDF directement — idéal pour les documents
+  // numérisés et les mises en page — au lieu d'injecter le texte extrait.
+  // Si le modèle choisi n'est pas vision, le repli sur le modèle vision
+  // dédié s'applique plus loin (hasImages && !VISION_MODELS.has(model) → visionModel()).
+  // Seuil : les PDF longs (> 4 pages) continuent par le chemin TEXTE (texte
+  // extrait, découpage en morceaux) pour ne pas perdre le reste du contenu.
+  const pdfVisionImgs = [];
+  let totalPdfPages = 0;
+  if (imageMode === "chat" && store.pdfs && store.pdfs.length) {
+    for (const d of store.pdfs) {
+      totalPdfPages += (d.pages || 0);
+      for (const img of (d.pagesImgs || [])) {
+        if (pdfVisionImgs.length >= MAX_IMAGES_PER_REQUEST) break;
+        pdfVisionImgs.push({ type: "data", name: d.name, value: img });
+      }
+      if (pdfVisionImgs.length >= MAX_IMAGES_PER_REQUEST) break;
+    }
+  }
+  const visionPdf = pdfVisionImgs.length > 0 && totalPdfPages <= MAX_IMAGES_PER_REQUEST;
+  if (visionPdf) {
+    // Les pages du PDF priment sur les images en mémoire de la conversation ;
+    // on respecte ensuite la limite d'images par envoi.
+    toSend.unshift(...pdfVisionImgs);
+    if (toSend.length > MAX_IMAGES_PER_REQUEST) toSend.length = MAX_IMAGES_PER_REQUEST;
+    await fitAttachmentsToBudget(toSend, BODY_BUDGET, BODY_COMBOS, PER_IMAGE_BODY);
+  }
+
   // Note de contexte ajoutée à la question quand la figure mémorisée est
   // jointe (le bot sait ce que représente l'image) — le texte affiché
   // dans la bulle reste celui de l'utilisateur.
   let sendText = text.trim();
   const fig = conv.lastFigure;
   let figNote = "";
-  if (fig && fig.png && fig.desc && !(attachments && attachments.length)) {
+  if (fig && fig.png && fig.desc && !(attachments && attachments.length) && !visionPdf) {
     figNote = `\n\n(Contexte — figure construite précédemment, jointe en image : ${fig.desc})`;
   }
 
@@ -2340,19 +2370,39 @@ async function sendMessage(text, attachments) {
   //     RECOMBINAISON de toutes les réponses (voir callPdfChunks).
   let pdfChunks = null;
   if (store.pdfs && store.pdfs.length) {
-    if (!sendText) sendText = "Résume ce document.";
-    const plan = buildPdfChunks();
-    if (plan) {
-      pdfChunks = plan.chunks;
-      if (plan.truncated) {
-        toast(`📄 Document long : les ${plan.chunks.length} premières parties sur ${plan.totalChunks} seront analysées.`, "success");
-      } else {
-        toast(`📄 Document long : découpage en ${plan.chunks.length} parties, analyse puis recombinaison…`, "success");
-      }
+    if (visionPdf) {
+      // MODE VISION : les pages du PDF sont jointes comme images (ci-dessus).
+      // Pas de texte injecté ni de découpage en morceaux : le modèle vision
+      // lit les pages. On ajoute juste une note d'intention à la question.
+      if (!sendText) sendText = "Résume ce document.";
+      const names = store.pdfs.map((d) => `« ${d.name} »`).join(", ");
+      const shown = Math.min(totalPdfPages, pdfVisionImgs.length);
+      const shownNote = (totalPdfPages > shown)
+        ? `Seuls les ${shown} premières pages sont jointes en images. `
+        : `Toutes les ${shown} pages sont jointes en images. `;
+      sendText += `\n\n(Document PDF joint — ${names} ; ${totalPdfPages} page${totalPdfPages > 1 ? "s" : ""}. ${shownNote}Réponds en te fondant sur leur contenu. Ne déduis rien d'une page non visible.)`;
+      toast(`📄 Document joint en images — mode vision (${shown}/${totalPdfPages} pages)…`, "success");
     } else {
-      const pdf = buildPdfNote();
-      sendText += pdf.note;
-      if (pdf.truncated) toast("Texte du PDF tronqué pour tenir dans la limite de l'API.", "success");
+      // MODE TEXTE (modèles non vision) : extraction injectée dans le prompt
+      const hasExtractedText = (store.pdfs || []).some((d) => (d.text || "").trim());
+      if (!hasExtractedText) {
+        toast("📄 Aucune page lisible par le modèle choisi (PDF scanné ?) : choisissez un modèle vision pour lire ce PDF.", "error");
+        return;
+      }
+      if (!sendText) sendText = "Résume ce document.";
+      const plan = buildPdfChunks();
+      if (plan) {
+        pdfChunks = plan.chunks;
+        if (plan.truncated) {
+          toast(`📄 Document long : les ${plan.chunks.length} premières parties sur ${plan.totalChunks} seront analysées.`, "success");
+        } else {
+          toast(`📄 Document long : découpage en ${plan.chunks.length} parties, analyse puis recombinaison…`, "success");
+        }
+      } else {
+        const pdf = buildPdfNote();
+        sendText += pdf.note;
+        if (pdf.truncated) toast("Texte du PDF tronqué pour tenir dans la limite de l'API.", "success");
+      }
     }
   }
 
@@ -2365,7 +2415,7 @@ async function sendMessage(text, attachments) {
   const userMsg = {
     role: "user",
     text: (imageMode === "gen" ? "🎨 " : imageMode === "edit" ? "🖼️ " : "") + text.trim(),
-    images: (attachments || []).map((a) => a.value), // nouvelles photos seulement (affichage)
+    images: [...(attachments || []), ...(visionPdf ? pdfVisionImgs : [])].map((a) => a.value), // nouvelles photos (+ pages PDF si chemin vision)
     pdfs: (store.pdfs || []).map((d) => ({ name: d.name, pages: d.pages })), // AJOUT : PDF joints (affichage)
     model: imageMode === "gen" ? "🎨 ChatiPro"
       : imageMode === "edit" ? "🖌️ ChatiPro"
@@ -3533,6 +3583,41 @@ const PDF_MAX_CHARS = 3200;   // budget du texte PDF injecté dans le prompt
 const MAX_PDFS = 3;           // nombre de PDF par message
 const PDFJS_SRC = "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js";
 const PDFJS_WORKER = "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js";
+const PDF_VISION_PAGE_MAX = 4;     // pages rendues en images par document PDF (max ~4 images/envoi)
+const PDF_VISION_MAX_DIM = 768;     // largeur max des pages rendues (px)
+const PDF_VISION_QUALITY = 0.65;    // qualité JPEG des pages rendues
+
+/**
+ * Rend les `maxPages` premières pages d'un PDF en images data URL JPEG.
+ * Les modèles VISION lisent le PDF directement (mises en page, tableaux,
+ * figures, PDF numérisés) sans nécessiter l'extraction de texte.
+ * @returns {Promise<string[]>} data URLs JPEG (0 si vide / échec).
+ */
+async function renderPdfPagesToImages(file, maxPages) {
+  const lib = await loadPdfJs();
+  const buf = await file.arrayBuffer();
+  const doc = await lib.getDocument({ data: new Uint8Array(buf) }).promise;
+  const total = doc.numPages;
+  const images = [];
+  const pages = Math.min(total, maxPages);
+  for (let i = 1; i <= pages; i++) {
+    try {
+      const page = await doc.getPage(i);
+      const base = page.getViewport({ scale: 1 });
+      const scale = Math.min(PDF_VISION_MAX_DIM / Math.max(1, base.width), 2);
+      const viewport = page.getViewport({ scale });
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(viewport.width));
+      canvas.height = Math.max(1, Math.round(viewport.height));
+      const ctx = canvas.getContext("2d");
+      await page.render({ canvasContext: ctx, viewport }).promise;
+      images.push(canvas.toDataURL("image/jpeg", PDF_VISION_QUALITY));
+      try { page.cleanup(); } catch (e) { /* noop */ }
+    } catch (e) { /* page non rendue : on continue avec les autres */ }
+  }
+  try { doc.destroy(); } catch (e) { /* noop */ }
+  return { images, total };
+}
 
 let pdfjsLoading = null;
 /** Charge pdf.js à la demande (une seule fois). */
@@ -3581,15 +3666,29 @@ async function addPdfFiles(files) {
       toast(`Maximum ${MAX_PDFS} PDF par message.`, "error");
       break;
     }
-    toast(`📄 Extraction du texte de « ${f.name} »…`, "success");
+    toast(`📄 Lecture de « ${f.name} »…`, "success");
     try {
-      const { text, pages } = await extractPdfText(f);
-      if (!text) {
-        toast(`« ${f.name} » : aucun texte extractible (PDF scanné ? un OCR est nécessaire).`, "error");
+      // 1) Texte extrait (utile pour les modèles texte ET pour le synopsis)
+      let text = "", pages = 0;
+      try {
+        const r = await extractPdfText(f);
+        text = r.text; pages = r.pages;
+      } catch (e) { /* PDF illisible : on repart avec l'image (rendu vision) */ }
+      // 2) Pages rendues en images (pour les modèles VISION — même PDF
+      //    numérisé qu'un texte, même sans texte extractible)
+      let pagesImgs = [];
+      let renderedTotal = 0;
+      try {
+        const r = await renderPdfPagesToImages(f, PDF_VISION_PAGE_MAX);
+        pagesImgs = r.images; renderedTotal = r.total;
+        if (!pages) pages = r.total;
+      } catch (e) { /* rendu non disponible : repli sur le texte seul */ }
+      if (!text && !pagesImgs.length) {
+        toast(`« ${f.name} » : aucun texte extractible et rendu impossible (PDF scanné ? un OCR est nécessaire).`, "error");
         continue;
       }
-      store.pdfs.push({ name: f.name, text, pages });
-      toast(`📄 « ${f.name} » joint (${pages} page${pages > 1 ? "s" : ""}).`, "success");
+      store.pdfs.push({ name: f.name, text, pages, pagesImgs });
+      toast(`📄 « ${f.name} » joint (${pages || "?"} page${pages > 1 ? "s" : ""}${pagesImgs.length ? " · mode vision prêt" : ""}).`, "success");
     } catch (e) {
       toast(`Lecture de « ${f.name} » impossible : ${e.message}`, "error");
     }
