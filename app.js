@@ -2509,6 +2509,19 @@ async function sendMessage(text, attachments) {
             await rememberFigure(conv, finalData.svg, reply.figure.title, desc);
           } catch (e) { /* ignore */ }
         }
+        // AJOUT — Figure SVG servie par l'API Bansos/FreeModel (champ figure_svg du wrapper).
+        // Ajout PUR : le message est attaché à reply.figure comme pour InfinityRouter ;
+        // la logique existante (maybeBuildFigure, détection locale) n'est PAS modifiée —
+        // le garde-fou « if (reply.figure) » présent dans le flux sauté la construction
+        // redondante pour ce message.
+        if (!reply.figure && finalData.figure_svg) {
+          const figProvider = /freemodel/i.test(String(finalData.source || "")) ? "FreeModel" : "Bansos";
+          reply.figure = { svg: finalData.figure_svg, title: `Figure générée par l'API ${figProvider}` };
+          try {
+            const desc = `Figure produite par l'API ${figProvider} pour l'énoncé : ` + String(text || "").slice(0, 120);
+            await rememberFigure(conv, finalData.figure_svg, reply.figure.title, desc);
+          } catch (e) { /* ignore */ }
+        }
         conv.messages.push(reply);
         const replyEl = renderMessage(reply);
         chatArea.appendChild(replyEl);
@@ -2958,7 +2971,15 @@ function normalizeBansosResult(data, status, fallbackModel, sourceLabel = "Banso
     },
     chat: { reasoning: Number(u.completion_tokens_details && u.completion_tokens_details.reasoning_tokens) },
   } : null;
-  return { success: true, reply, model, tokens, source: sourceLabel === "FreeModel" ? "freemodel-api" : "bansos-api", turns: data.history_turns };
+  // AJOUT — Figure SVG servie par l'API (champ figure_svg du wrapper). Ajout PUR,
+  // aucun changement à la logique existante ci-dessus.
+  const res = { success: true, reply, model, tokens, source: sourceLabel === "FreeModel" ? "freemodel-api" : "bansos-api", turns: data.history_turns };
+  if (data.has_svg && typeof data.figure_svg === "string" && data.figure_svg.trim()) {
+    res.figure_svg = data.figure_svg;
+    res.figure_requested = !!data.figure_requested;
+    res.has_svg = true;
+  }
+  return res;
 }
 
 /* AJOUT — Bansos mode DÉCOUPE (gros contenus multi-images).
@@ -3019,7 +3040,14 @@ async function callBansosChunked(text, images, model, uid, timeoutSec, chunkedUr
     const tokens = Number.isFinite(total) && total > 0 ? {
       request: { total, input: Number(u.prompt_tokens), output: Number(u.completion_tokens) },
     } : null;
-    return { success: true, reply: merged.reply, model, tokens, source: sourceLabel === "FreeModel" ? "freemodel-chunked" : "bansos-chunked", turns: merged.history_turns };
+    // AJOUT — Figure SVG servie par l'API (champ figure_svg de l'événement merged).
+    const res = { success: true, reply: merged.reply, model, tokens, source: sourceLabel === "FreeModel" ? "freemodel-chunked" : "bansos-chunked", turns: merged.history_turns };
+    if (merged.has_svg && typeof merged.figure_svg === "string" && merged.figure_svg.trim()) {
+      res.figure_svg = merged.figure_svg;
+      res.figure_requested = !!merged.figure_requested;
+      res.has_svg = true;
+    }
+    return res;
   } catch (error) {
     if (error.name === "AbortError") {
       return {
