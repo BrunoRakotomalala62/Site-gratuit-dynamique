@@ -1018,3 +1018,6 @@ button { cursor: pointer; -webkit-tap-highlight-color: transparent; }
   .model-row-label { display: none; }
   .input { font-size: 16px; }
 }
+
+/* AJOUT — texte de réponse affiché en direct (streaming Bansos) */
+.live-text { white-space: pre-wrap; word-wrap: break-word; line-height: 1.55; }

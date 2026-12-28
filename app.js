@@ -2477,9 +2477,11 @@ async function sendMessage(text, attachments) {
 
     // AJOUT PDF long : un appel par partie, puis recombinaison des réponses
     // complètes (callPdfChunks) ; le PDF court garde l'appel unique habituel.
+    liveStreamTarget = pdfChunks ? null : typing; // texte en direct (Bansos)
     const data = pdfChunks
       ? await callPdfChunks(sendText, pdfChunks, toSend, typing)
       : await callApi(sendText, toSend, undefined, convCtx);
+    liveStreamTarget = null;
     // retirer l'indicateur
     typing.remove();
 
@@ -2566,6 +2568,7 @@ async function sendMessage(text, attachments) {
     conv.messages.push(errMsg);
     chatArea.appendChild(renderMessage(errMsg));
   } finally {
+    liveStreamTarget = null;
     touchConversation(conv.id);
     saveHistory();
     renderHistory();
@@ -3062,6 +3065,74 @@ async function callBansosChunked(text, images, model, uid, timeoutSec, chunkedUr
   }
 }
 
+/* AJOUT — réponse en direct (streaming) pour Bansos : le texte s'affiche au
+   fil de l'eau dans la bulle « en train d'écrire » au lieu d'attendre la fin.
+   liveStreamTarget = bulle de la requête en cours (posée par sendMessage). */
+let liveStreamTarget = null;
+
+function showLiveText(typingEl, text) {
+  if (!typingEl) return;
+  const bubble = typingEl.querySelector(".msg-bubble");
+  if (!bubble) return;
+  let box = bubble.querySelector(".live-text");
+  if (!box) {
+    bubble.querySelectorAll(".typing").forEach((n) => n.remove());
+    box = el("div", "live-text", "");
+    bubble.insertBefore(box, bubble.firstChild);
+  }
+  box.textContent = text;
+  scrollToBottom(false);
+}
+
+/* Lit une réponse Bansos : flux SSE (stream=true) ou JSON si l'API ne sait pas streamer. */
+async function bansosStreamFetch(payload, controller, onDelta, apiUrl = API_URL_BANSOS, sourceLabel = undefined) {
+  const response = await fetch(apiUrl, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+    body: JSON.stringify({ ...payload, stream: true }),
+    signal: controller.signal,
+  });
+  const ctype = response.headers.get("content-type") || "";
+  if (!ctype.includes("text/event-stream")) {
+    let data = null;
+    try { data = await response.json(); } catch (e) { /* corps non JSON */ }
+    return normalizeBansosResult(data, response.status, payload.model, sourceLabel);
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "", text = "", done = null, errMsg = null;
+  for (;;) {
+    const chunk = await reader.read();
+    if (chunk.done) break;
+    buffer += decoder.decode(chunk.value, { stream: true });
+    let idx;
+    while ((idx = buffer.indexOf("\n")) >= 0) {
+      const line = buffer.slice(0, idx).trim();
+      buffer = buffer.slice(idx + 1);
+      if (!line.startsWith("data:")) continue;
+      let ev = null;
+      try { ev = JSON.parse(line.slice(5)); } catch (e) { continue; }
+      if (ev && ev.type === "delta" && ev.delta) {
+        text += ev.delta;
+        if (onDelta) onDelta(text);
+      } else if (ev && ev.type === "done") {
+        done = ev;
+      } else if (ev && ev.type === "error") {
+        errMsg = ev.error || "Erreur de l'API Bansos.";
+      }
+    }
+  }
+  if (errMsg) return { success: false, error: errMsg, model: payload.model };
+  if (!done) {
+    return {
+      success: false,
+      error: "La connexion avec Bansos a été interrompue avant la fin de la réponse — réessayez.",
+      model: payload.model,
+    };
+  }
+  return normalizeBansosResult(done, 200, payload.model, sourceLabel);
+}
+
 async function callBansosApi(text, attachments, model, convCtx, opts = {}) {
   const delay = 240; // secondes — maxDuration Vercel 300 s côté API (1 image très lourde)
   const apiUrl = opts.url || API_URL_BANSOS;
@@ -3093,23 +3164,29 @@ async function callBansosApi(text, attachments, model, convCtx, opts = {}) {
     if (chunked) return chunked;
   }
   try {
-    const response = await fetch(apiUrl, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify({
-        chat: String(text || "").trim() || "Bonjour",
-        model,
-        uid: bansosUid,
-        ...(opts.providerBody ? { provider: opts.providerBody } : {}),
-        // images : toutes les pièces jointes (multi-pages) ; image_url : 1re
-        // image, conservée pour compatibilité avec l'ancienne version de l'API.
-        ...(images.length ? { image_url: images[0], images } : {}),
-      }),
-      signal: controller.signal,
-    });
-    let data = null;
-    try { data = await response.json(); } catch (e) { /* corps non JSON */ }
-    return normalizeBansosResult(data, response.status, model, sourceLabel);
+    // images : toutes les pièces jointes (multi-pages) ; image_url : 1re
+    // image, conservée pour compatibilité avec l'ancienne version de l'API.
+    const body = {
+      chat: String(text || "").trim() || "Bonjour",
+      model,
+      uid: bansosUid,
+      ...(opts.providerBody ? { provider: opts.providerBody } : {}),
+      ...(images.length ? { image_url: images[0], images } : {}),
+    };
+    // Streaming uniquement pour Bansos ; FreeModel (opts.url) garde l'appel JSON.
+    if (opts.url) {
+      const response = await fetch(apiUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+      let data = null;
+      try { data = await response.json(); } catch (e) { /* corps non JSON */ }
+      return normalizeBansosResult(data, response.status, model, sourceLabel);
+    }
+    const onDelta = liveStreamTarget ? (t) => showLiveText(liveStreamTarget, t) : null;
+    return await bansosStreamFetch(body, controller, onDelta, apiUrl, sourceLabel);
   } catch (error) {
     return {
       success: false,
