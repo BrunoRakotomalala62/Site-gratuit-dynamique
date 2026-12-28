@@ -3080,8 +3080,27 @@ function showLiveText(typingEl, text) {
     box = el("div", "live-text", "");
     bubble.insertBefore(box, bubble.firstChild);
   }
-  box.textContent = text;
+  // Le texte arrive par paquets : on le révèle lettre par lettre (rattrapage si retard).
+  if (liveReveal.box !== box) { // nouvelle bulle : on repart de zéro
+    if (liveReveal.timer) clearTimeout(liveReveal.timer);
+    liveReveal = { box, target: "", shown: 0, timer: null };
+  }
+  liveReveal.target = text;
+  if (!liveReveal.timer) tickLiveReveal();
+}
+
+let liveReveal = { box: null, target: "", shown: 0, timer: null };
+
+function tickLiveReveal() {
+  const r = liveReveal;
+  if (!r.box || !r.box.isConnected) { r.timer = null; return; }
+  const gap = r.target.length - r.shown;
+  if (gap <= 0) { r.timer = null; return; }
+  const step = Math.max(1, Math.ceil(gap / 8));
+  r.shown = Math.min(r.target.length, r.shown + step);
+  r.box.textContent = r.target.slice(0, r.shown);
   scrollToBottom(false);
+  r.timer = setTimeout(tickLiveReveal, 22);
 }
 
 /* Lit une réponse Bansos : flux SSE (stream=true) ou JSON si l'API ne sait pas streamer. */
@@ -3206,8 +3225,25 @@ async function callBansosApi(text, attachments, model, convCtx, opts = {}) {
       try { data = await response.json(); } catch (e) { /* corps non JSON */ }
       return normalizeBansosResult(data, response.status, model, sourceLabel);
     }
-    const onDelta = liveStreamTarget ? (t) => showLiveText(liveStreamTarget, t) : null;
-    return await bansosStreamWithFallback(body, controller, onDelta, apiUrl, sourceLabel);
+    const waitTarget = liveStreamTarget;
+    const waitStart = Date.now();
+    const showWait = () => setTypingStatus(waitTarget, `Réflexion en cours… ${Math.round((Date.now() - waitStart) / 1000)} s`);
+    let waitTimer = null;
+    if (waitTarget) {
+      showWait();
+      waitTimer = setInterval(showWait, 1000);
+    }
+    const onDelta = waitTarget ? (t) => {
+      if (waitTimer) { clearInterval(waitTimer); waitTimer = null; }
+      const note = waitTarget.querySelector(".typing-note");
+      if (note) note.remove();
+      showLiveText(waitTarget, t);
+    } : null;
+    try {
+      return await bansosStreamWithFallback(body, controller, onDelta, apiUrl, sourceLabel);
+    } finally {
+      if (waitTimer) clearInterval(waitTimer);
+    }
   } catch (error) {
     return {
       success: false,
