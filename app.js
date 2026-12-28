@@ -3133,6 +3133,27 @@ async function bansosStreamFetch(payload, controller, onDelta, apiUrl = API_URL_
   return normalizeBansosResult(done, 200, payload.model, sourceLabel);
 }
 
+/* Flux coupé en cours de route (réseau, proxy) : on refait la demande en JSON,
+   sans streaming. Le modèle réfléchit parfois ~30 s sans rien envoyer, et une
+   connexion inactive peut être coupée à ce moment-là. L'annulation (AbortError)
+   n'est pas retentée. */
+async function bansosStreamWithFallback(body, controller, onDelta, apiUrl, sourceLabel) {
+  try {
+    return await bansosStreamFetch(body, controller, onDelta, apiUrl, sourceLabel);
+  } catch (streamError) {
+    if (streamError && streamError.name === "AbortError") throw streamError;
+    const response = await fetch(apiUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+    let data = null;
+    try { data = await response.json(); } catch (e) { /* corps non JSON */ }
+    return normalizeBansosResult(data, response.status, body.model, sourceLabel);
+  }
+}
+
 async function callBansosApi(text, attachments, model, convCtx, opts = {}) {
   const delay = 240; // secondes — maxDuration Vercel 300 s côté API (1 image très lourde)
   const apiUrl = opts.url || API_URL_BANSOS;
@@ -3186,7 +3207,7 @@ async function callBansosApi(text, attachments, model, convCtx, opts = {}) {
       return normalizeBansosResult(data, response.status, model, sourceLabel);
     }
     const onDelta = liveStreamTarget ? (t) => showLiveText(liveStreamTarget, t) : null;
-    return await bansosStreamFetch(body, controller, onDelta, apiUrl, sourceLabel);
+    return await bansosStreamWithFallback(body, controller, onDelta, apiUrl, sourceLabel);
   } catch (error) {
     return {
       success: false,
