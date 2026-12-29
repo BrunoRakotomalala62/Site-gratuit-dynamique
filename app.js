@@ -143,6 +143,12 @@ const MODELS = {
     ["fm-glm-5.3-flash", "GLM-5.3 Flash · gratuit, texte seul"],
     ["fm-deepseek-v4.1-flash-1017", "DeepSeek V4.1 Flash (1017) · gratuit + vision"],
   ],
+  "Groq · Gratuit (chat + vision)": [
+    ["groq-qwen3.8", "Qwen 3.8 27B · vision (Groq, préversion)"],
+    ["groq-gpt-oss-120b", "GPT-OSS 120B · texte (Groq)"],
+    ["groq-gpt-oss-20b", "GPT-OSS 20B · rapide (Groq)"],
+    ["groq-safeguard", "GPT-OSS Safeguard 20B · modération (Groq)"],
+  ],
   "🖼️ Images": [
     ["__img_gen__", "🎨 générer une image"],
     ["__img_edit__", "🖌️ modifier une image jointe"],
@@ -179,6 +185,21 @@ const POE_MODELS = new Set([
   "nova-lite-1.0", "nova-micro-1.0", "nova-lite-2",
   POE_VIDEO_MODEL,
 ]);
+
+/* AJOUT — Groq (Cloudflare Worker groq-api). Clés de menu préfixées « groq- »
+   traduites vers les identifiants réels Groq côté site. Vision : qwen3.8 seul.
+   Images : 3 max, 4 Mo max chacune (limites Groq). */
+const API_BASE_GROQ = "https://groq-api.brunorakotomalala859.workers.dev";
+const API_URL_GROQ = `${API_BASE_GROQ}/prompt`;
+const GROQ_MODEL_MAP = {
+  "groq-qwen3.8": "qwen/qwen3.8-27b",
+  "groq-gpt-oss-120b": "openai/gpt-oss-120b",
+  "groq-gpt-oss-20b": "openai/gpt-oss-20b",
+  "groq-safeguard": "openai/gpt-oss-safeguard-20b",
+};
+const GROQ_MODELS = new Set(Object.keys(GROQ_MODEL_MAP));
+const GROQ_VISION_MODELS = new Set(["groq-qwen3.8"]);
+const GROQ_MAX_IMAGES = 3;
 
 /* InfinityRouter — modèles illimités via wrapper Vercel */
 const INFINITY_MODELS = new Set([
@@ -235,6 +256,7 @@ const VISION_MODELS = new Set([
   "gemma-4-31b", "gemma-4-26b-a4b-el", "nova-lite-1.0", "nova-lite-2", POE_VIDEO_MODEL,
   ...BANSOS_MODELS,
   ...FREEMODEL_VISION_MODELS,
+  ...GROQ_VISION_MODELS,
 ]);
 
 /* Modèles servis par l'API ChatiPro (API_URL_3). */
@@ -2321,7 +2343,8 @@ async function sendMessage(text, attachments) {
       !UAI_MODELS.has(effForApi) && !CHATI_MODELS.has(effForApi) &&
       !LUMO_MODELS.has(effForApi) && !MERCURY_MODELS.has(effForApi) &&
       !ZENMUX_MODELS.has(effForApi) && !POE_MODELS.has(effForApi) &&
-      !BANSOS_MODELS.has(effForApi) && !FREEMODEL_MODELS.has(effForApi); // AJOUT : mémoire gérée côté serveur wrapper (Bansos/FreeModel, uid), prompt non enrichi
+      !BANSOS_MODELS.has(effForApi) && !FREEMODEL_MODELS.has(effForApi) &&
+      !GROQ_MODELS.has(effForApi); // AJOUT : mémoire gérée côté serveur wrapper (Bansos/FreeModel, uid), prompt non enrichi
     const firstMsg = !(conv.messages || []).some((m) => m.role === "assistant");
 
     if (chatFreeGptHandles) {
@@ -2931,6 +2954,54 @@ async function callPoeApi(text, attachments, model) {
   }
 }
 
+/* ---------- AJOUT — Groq : POST JSON vers groq-api (Cloudflare Worker) ----------
+   Réponse : { uid, model, response } ; erreur : { detail }. La conversation est
+   identifiée par `uid` (historique non embarqué dans le prompt). */
+async function callGroqApi(text, attachments, model) {
+  const groqModel = GROQ_MODEL_MAP[model];
+  const isVision = GROQ_VISION_MODELS.has(model);
+  const images = isVision
+    ? (attachments || []).slice(0, GROQ_MAX_IMAGES).map((item) => item.value).filter(Boolean)
+    : [];
+  const uid = `lumina-${store.activeId || "default"}`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 90000);
+  try {
+    const response = await fetch(API_URL_GROQ, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({
+        prompt: String(text || "").trim() || "Décris cette image.",
+        uid,
+        model: groqModel,
+        ...(images.length ? { images } : {}),
+      }),
+      signal: controller.signal,
+    });
+    let data = null;
+    try { data = await response.json(); } catch (e) { /* corps non JSON */ }
+    if (!response.ok || !data || typeof data.response !== "string" || !data.response.trim()) {
+      const detail = data && (typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail));
+      return {
+        success: false,
+        error: detail || `Erreur de l'API Groq (HTTP ${response.status})`,
+        model,
+      };
+    }
+    return { success: true, reply: data.response, model, source: "groq-api" };
+  } catch (error) {
+    return {
+      success: false,
+      error: error.name === "AbortError"
+        ? "L'API Groq a dépassé le délai de 90 secondes."
+        : `Impossible de joindre l'API Groq : ${error.message || "erreur réseau"}`,
+      model,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /* ---------- AJOUT — Bansos : API bangsos-gratis-ap.vercel.app ----------
    POST /api/bansos { chat, model, uid, image_url? }
    Réponse : { success, uid, model, reply, usage, history_turns, has_image, timestamp }
@@ -3326,6 +3397,7 @@ async function callApi(text, attachments, modelOverride, convCtx) {
   if (useMercury) return await callMercuryApi(promptText, imgs, model);
   if (useZemux) return await callZemuxApi(promptText, imgs, model);
   if (POE_MODELS.has(model)) return await callPoeApi(promptText, imgs, model); // AJOUT
+  if (GROQ_MODELS.has(model)) return await callGroqApi(promptText, imgs, model); // AJOUT Groq
   if (BANSOS_MODELS.has(model)) return await callBansosApi(promptText, imgs, model, convCtx); // AJOUT
   if (FREEMODEL_MODELS.has(model)) return await callFreeModelApi(promptText, imgs, model, convCtx); // AJOUT FreeModel (via wrapper)
 

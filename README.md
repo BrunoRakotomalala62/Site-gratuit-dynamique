@@ -310,6 +310,13 @@ La logique existante (chat, vision, figures, maths, PRO) n'est pas modifiée.
   l'affiche ; une nouvelle photo la remplace, le bouton ✕ l'oublie.
 - 🌍 100 % côté client, zéro build, pas de clé API.
 
+**AJOUT (Groq · Gratuit)** : le groupe *« Groq · Gratuit (chat + vision) »* propose
+`qwen/qwen3.8-27b` (texte + images, 3 maximum), `openai/gpt-oss-120b`,
+`openai/gpt-oss-20b` et `openai/gpt-oss-safeguard-20b`, routés vers le Worker
+[`groq-api`](https://github.com/BrunoRakotomalala62/groq_api)
+(`POST https://groq-api.brunorakotomalala859.workers.dev/prompt`). La clé Groq reste
+uniquement dans les Secrets Cloudflare du Worker.
+
 ## 🚀 Déploiement
 
 ```bash
