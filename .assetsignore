@@ -1,0 +1,10 @@
+Dockerfile
+nginx.conf
+fly.toml
+.dockerignore
+.gitignore
+.assetsignore
+README.md
+vercel.json
+test-*.js
+node_modules
