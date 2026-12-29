@@ -1,0 +1,8 @@
+.git
+.gitignore
+node_modules
+test-*.js
+vercel.json
+fly.toml
+Dockerfile
+nginx.conf

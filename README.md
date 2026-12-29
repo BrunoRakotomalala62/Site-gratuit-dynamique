@@ -321,6 +321,19 @@ npx vercel --prod
 
 `vercel.json` configure les headers de sécurité et les URL propres.
 
+### Fly.io (conteneur Nginx)
+
+```bash
+# Depuis la racine du dépôt (flyctl installé et compte Fly.io connecté)
+fly launch --no-deploy --copy-config --ha=false   # garde fly.toml, choisit un nom unique
+fly deploy --ha=false
+```
+
+Le `Dockerfile` copie `index.html`, `app.js` et `styles.css` dans une image Nginx
+(`nginx.conf` reprend les en-têtes de sécurité de `vercel.json`). `--ha=false`
+évite de créer deux machines par défaut. Le site ne contient aucune clé d'API :
+les clés restent dans les variables des API externes.
+
 ## 🔌 API utilisée
 
 ```
