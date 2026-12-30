@@ -2514,7 +2514,25 @@ async function sendMessage(text, attachments) {
         conv.messages.push(reply);
         chatArea.appendChild(renderMessage(reply));
       } else {
-        throw new Error((picyepRes && picyepRes.error) || "Génération PicYep échouée.");
+        // AJOUT : erreur PicYep rendue DIRECTEMENT (sans passer par le catch générique
+        // qui la relabelrait en « Impossible de joindre l'API / réseau »). On distingue
+        // le quota épuisé (limite anonyme 5/jour) des autres erreurs. La logique
+        // existante (catch commun) n'est pas touchée.
+        const picyepErr = String((picyepRes && picyepRes.error) || "Génération PicYep échouée.");
+        const isQuota = /quota épuisé|insufficient|credits|quota|429/i.test(picyepErr);
+        const errMsg = {
+          role: "assistant",
+          text: "❌ " +
+            (isQuota
+              ? "Quota PicYep épuisé — la limite anonyme (5 images/jour par identité) est atteinte. Réessayer demain, ou utiliser le mode ChatiPro."
+              : "Génération PicYep échouée.") +
+            "\n\n`" + escapeHtml(picyepErr) + "`",
+          error: true,
+          model: "PicYep 🎨",
+          time: Date.now(),
+        };
+        conv.messages.push(errMsg);
+        chatArea.appendChild(renderMessage(errMsg));
       }
       setComposerMode("chat");
       restoreModelAfterImage();
