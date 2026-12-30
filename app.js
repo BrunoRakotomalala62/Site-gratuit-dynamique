@@ -152,6 +152,8 @@ const MODELS = {
   "🖼️ Images": [
     ["__img_gen__", "🎨 générer une image"],
     ["__img_edit__", "🖌️ modifier une image jointe"],
+    ["__picyep_gen__", "🎨 PicYep · générer (anonyme)"],
+    ["__picyep_edit__", "🖌️ PicYep · modifier (anonyme)"],
   ],
   "Réservés PRO 🔒": [
     ["gpt-5.6-terra", "gpt-5.6-terra (PRO)"],
@@ -274,6 +276,26 @@ const LUMO_MODELS = new Set(["lumo-max", "lumo"]);
 const IMG_GEN_MODEL = "__img_gen__";
 const IMG_EDIT_MODEL = "__img_edit__";
 const IMAGE_MODELS = new Set([IMG_GEN_MODEL, IMG_EDIT_MODEL]);
+
+/* AJOUT — PicYep : génération / modification d'image (flux visiteur anonyme).
+   Servi par chatipro.vercel.app/api/picyep/* (module PicYep du dépôt chatipro).
+   La logique ChatiPro existante (runImageRequest) n'est pas touchée : PicYep
+   est un flux dédié, sélectionné via deux nouvelles entrées du menu « 🖼️ Images ». */
+const API_BASE_PICYYEP = "https://chatipro.vercel.app";
+const API_PICYYEP_IMAGE = `${API_BASE_PICYYEP}/api/picyep/image`;
+const API_PICYYEP_IMAGE_EDIT = `${API_BASE_PICYYEP}/api/picyep/image/edit`;
+const PICYYEP_GEN_MODEL = "__picyep_gen__";
+const PICYYEP_EDIT_MODEL = "__picyep_edit__";
+const PICYYEP_IMAGE_MODELS = new Set([PICYYEP_GEN_MODEL, PICYYEP_EDIT_MODEL]);
+// Étend le set IMAGE_MODELS (const Set mutable) : les modèles PicYep sont
+// traités comme des modèles « image » pour la restauration du modèle de chat.
+IMAGE_MODELS.add(PICYYEP_GEN_MODEL);
+IMAGE_MODELS.add(PICYYEP_EDIT_MODEL);
+function resolvePicYepMode(selModel) {
+  if (selModel === PICYYEP_GEN_MODEL) return "gen";
+  if (selModel === PICYYEP_EDIT_MODEL) return "edit";
+  return null;
+}
 
 /* ---------- État ---------- */
 const store = {
@@ -2472,6 +2494,33 @@ async function sendMessage(text, attachments) {
   sendBtn.classList.add("sending");
 
   try {
+    // AJOUT — PicYep (🎨 générer / 🖼️ modifier) : flux dédié, sélectionné via
+    // les entrées « 🖼️ Images ». La logique ChatiPro existante n'est pas touchée.
+    const picyepMode = resolvePicYepMode(selModel);
+    if (picyepMode === "gen" || picyepMode === "edit") {
+      if (picyepMode === "edit" && !editSrc) {
+        throw new Error("Joignez d'abord une image (📎 ou 🔗) à modifier.");
+      }
+      const picyepRes = await runPicYepRequest(text.trim(), editSrc, picyepMode);
+      typing.remove();
+      if (picyepRes && picyepRes.dataUrl) {
+        const reply = {
+          role: "assistant",
+          text: (picyepMode === "edit" ? "🖼️ Image PicYep modifiée" : "🎨 Image PicYep générée"),
+          images: [picyepRes.dataUrl],
+          model: "PicYep 🎨",
+          time: Date.now(),
+        };
+        conv.messages.push(reply);
+        chatArea.appendChild(renderMessage(reply));
+      } else {
+        throw new Error((picyepRes && picyepRes.error) || "Génération PicYep échouée.");
+      }
+      setComposerMode("chat");
+      restoreModelAfterImage();
+      return; // le bloc finally fait le ménage (sending, historique, scroll…)
+    }
+
     // AJOUT : modes image ChatiPro (🎨 générer / 🖼️ modifier) — flux dédié,
     // la logique de chat existante n'est pas touchée.
     if (imageMode === "gen" || imageMode === "edit") {
@@ -3622,6 +3671,45 @@ async function runImageRequest(prompt, imageSrc, mode) {
     if (err.name === "AbortError") return { error: "Délai d'attente dépassé (150 s)." };
     if (err instanceof TypeError || /networkerror|failed to fetch|load failed/i.test(String(err.message || ""))) {
       return { error: "Impossible de joindre l'API ChatiPro (CORS). Vérifiez que chatipro.vercel.app a bien été redéployé avec le correctif CORS (git push + vercel --prod)." };
+    }
+    return { error: err.message || "Erreur réseau." };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/* ---------- AJOUT — PicYep : requête image (génération / édition) ----------
+   Appelle chatipro.vercel.app/api/picyep/image (create) ou /api/picyep/image/edit.
+   Le serveur PicYep gère le flux visiteur (generate → polling → image) côté
+   chatipro ; le site reçoit simplement le dataUrl de l'image générée.
+   Indépendant de runImageRequest (ChatiPro) : aucune logique existante n'est
+   modifiée. */
+async function runPicYepRequest(prompt, imageSrc, mode) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 180000);
+  try {
+    const isEdit = mode === "edit" && !!imageSrc;
+    const url = isEdit ? API_PICYYEP_IMAGE_EDIT : API_PICYYEP_IMAGE;
+    const body = { prompt: String(prompt || "").slice(0, 1000) };
+    if (isEdit) body.image = imageSrc; // dataURL ou URL http(s)
+    body.aspect_ratio = "1:1";
+    body.resolution = "0.5K"; // flux gratuit : preview 512 px
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+    let data = null;
+    try { data = await res.json(); } catch (e) { /* corps non JSON */ }
+    if (!res.ok || !data || data.error) {
+      return { error: (data && data.error) || `Erreur HTTP ${res.status}` };
+    }
+    return { dataUrl: data.dataUrl || null, data };
+  } catch (err) {
+    if (err.name === "AbortError") return { error: "Délai d'attente dépassé (180 s) — PicYep génère l'image puis poll le résultat." };
+    if (err instanceof TypeError || /networkerror|failed to fetch|load failed/i.test(String(err.message || ""))) {
+      return { error: "Impossible de joindre l'API PicYep (chatipro.vercel.app/api/picyep). Vérifiez que chatipro a bien été redéployé avec le module PicYep." };
     }
     return { error: err.message || "Erreur réseau." };
   } finally {
