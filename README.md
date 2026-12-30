@@ -5,6 +5,23 @@ sur Vercel, branché sur l'API gratuite
 [`chat-free-gpt`](https://github.com/BrunoRakotomalala62/chat-free-gpt)
 (`https://chat-free-gpt.vercel.app/api/chat`).
 
+**COURS Maths / Physique-Chimie intégrés** : Bruno consulte en direct les
+catalogues du site éducatif
+[`maths-pc-college-lycee`](https://github.com/BrunoRakotomalala62/maths-pc-college-lycee)
+(`data-math.js` / `data-pc.js`, servis sur
+https://maths-pc-college-lycee.vercel.app). Quand un élève demande par
+exemple « Explique-moi le cours de probabilités en maths 3e » ou « Crée des
+exercices de mathématiques de 3e à partir des PDF du site », la leçon
+correspondante est retrouvée (matière + classe + titre), son contenu
+(points clés) est injecté dans la demande et, pour les cours Mathématiques
+3e scannés (Nombres & Opérations, Algèbre, Géométrie & Mesure,
+Statistiques, Probabilités), les premières pages JPG du site sont jointes
+comme images afin que le modèle vision lise le vrai cours. Une demande
+large (« cours de maths 3e ») donne une vue d'ensemble des leçons du niveau.
+Le snapshot `cours-data.js` ne sert que de repli si le site éducatif est
+injoignable ; aucune modification n'est requise quand le catalogue du site
+évolue (chargement direct, cache mémoire de 5 minutes).
+
 **AJOUT (Mercury / Inception)** : le groupe *« Mercury · Inception »* propose
 uniquement `mercury-3`, routé vers
 [`mercy_api`](https://github.com/BrunoRakotomalala62/mercy_api)

@@ -74,6 +74,368 @@ const LANG = "fr";
 const MAX_IMAGES = 4;
 const MAX_IMAGES_PER_REQUEST = 4;
 
+/* ---------- AJOUT — Cours Mathématiques / Physique-Chimie du site éducatif ----------
+   Quand une demande parle d'un cours, d'une leçon ou d'exercices (avec une
+   matière et/ou une classe et/ou un titre de leçon du site éducatif),
+   Bruno retrouve la ou les leçons correspondantes dans les catalogues
+   publics data-math.js / data-pc.js de maths-pc-college-lycee.vercel.app :
+   leur contenu (points clés) est injecté dans la demande et, pour les
+   leçons Mathématiques 3e scannées, les premières pages JPG du site sont
+   jointes comme images (lecture vision par le modèle choisi).
+   Repli : snapshot cours-data.js (window.BRUNO_COURS_FALLBACK) si le site
+   éducatif est injoignable. Le reste du chat est inchangé. */
+const COURS_SITE_BASE = "https://maths-pc-college-lycee.vercel.app/";
+const COURS_CACHE_MS = 5 * 60 * 1000;
+const COURS_CONTEXT_MAX_CHARS = 2600;
+let coursCatalogCache = null; // { data, expiresAt }
+let coursCatalogPromise = null;
+
+function normalizeCoursText(value) {
+  return String(value || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[’‘]/g, "'")
+    .toLowerCase();
+}
+
+function coursStem(token) {
+  return token.length > 4 && token.endsWith("s") ? token.slice(0, -1) : token;
+}
+
+const COURS_STOPWORDS = new Set([
+  "les", "des", "une", "aux", "est", "son", "ses", "par", "pour", "sur",
+  "dans", "avec", "sans", "plus", "cours", "lecon", "classe", "exercice",
+  "exercices", "math", "maths", "mathematique", "mathematiques", "physique",
+  "chimie", "page", "pages", "pdf", "chapitre", "site",
+]);
+
+function coursTokenSet(value) {
+  const norm = normalizeCoursText(value).replace(/[^a-z0-9]+/g, " ");
+  const out = new Set();
+  norm.split(/\s+/).forEach((w) => {
+    if (w.length >= 3 && !COURS_STOPWORDS.has(w)) out.add(coursStem(w));
+  });
+  // Abréviations fréquentes des élèves.
+  if (out.has("geo")) out.add("geometrie");
+  if (out.has("proba")) out.add("probabilite");
+  if (out.has("stat") || out.has("stats")) out.add("statistique");
+  return out;
+}
+
+function coursClip(value, max) {
+  const s = String(value || "").replace(/\s+/g, " ").trim();
+  return s.length > max ? s.slice(0, Math.max(0, max - 1)).trim() + "…" : s;
+}
+
+function coursContentText(contenu) {
+  if (!Array.isArray(contenu)) return "";
+  const parts = [];
+  contenu.forEach((block) => {
+    if (!block || typeof block !== "object") return;
+    if (block.h3) parts.push(block.h3);
+    else if (block.p) parts.push(block.p);
+    else if (block.formula) parts.push(block.formula);
+    else if (block.box) parts.push(block.box);
+    else if (Array.isArray(block.list)) parts.push(block.list.join(" ; "));
+  });
+  return parts.join("\n");
+}
+
+function coursClasses(classe) {
+  const norm = normalizeCoursText(classe);
+  const out = new Set(norm.match(/6e|5e|4e|3e|2nde|1re|tle/g) || []);
+  if (/\bterminale\b/.test(norm)) out.add("tle");
+  return out;
+}
+
+function detectCoursClass(norm) {
+  const words = norm.replace(/[^a-z0-9]+/g, " ").split(/\s+/).filter(Boolean);
+  const byWord = {
+    sixieme: "6e", cinquieme: "5e", quatrieme: "4e", troisieme: "3e",
+    seconde: "2nde", premiere: "1re", terminale: "tle",
+  };
+  for (const w of words) if (byWord[w]) return byWord[w];
+  const m = norm.match(/(?:^|[^a-z0-9])(6e|5e|4e|3e|2nde|1re)(?:$|[^a-z0-9])/);
+  return m ? m[1] : null;
+}
+
+function flattenCoursCatalog(catalog) {
+  const items = [];
+  if (!catalog) return items;
+  const subjects = [
+    { key: "math", label: "Mathématiques", data: catalog.math },
+    { key: "pc", label: "Physique-Chimie", data: catalog.pc },
+  ];
+  subjects.forEach((sub) => {
+    if (!sub.data) return;
+    Object.entries(sub.data).forEach(([niveau, section]) => {
+      if (!section) return;
+      ["lecons", "exos", "sujets", "bepc", "bacc"].forEach((kind) => {
+        const arr = Array.isArray(section[kind]) ? section[kind] : [];
+        arr.forEach((entry) => {
+          const statement = [entry.exercice, ...(Array.isArray(entry.questions) ? entry.questions : [])]
+            .filter(Boolean).join(" ");
+          items.push({
+            subjectKey: sub.key,
+            subjectLabel: sub.label,
+            niveau,
+            kind: kind === "lecons" ? "lecon" : (kind === "exos" ? "exo" : kind),
+            titre: String(entry.titre || "Sans titre"),
+            classe: String(entry.classe || ""),
+            classes: coursClasses(entry.classe || ""),
+            contenuText: coursContentText(entry.contenu),
+            statement: coursClip(statement, 1200),
+            pdf: entry.pdf || "",
+            pdfLabel: entry.pdfLabel || "",
+            pagesDir: entry.pagesDir || "",
+            nbPages: Number(entry.nbPages || 0) || 0,
+          });
+        });
+      });
+    });
+  });
+  return items;
+}
+
+async function loadCoursCatalog() {
+  const now = Date.now();
+  if (coursCatalogCache && coursCatalogCache.expiresAt > now) return coursCatalogCache.data;
+  if (coursCatalogPromise) return coursCatalogPromise;
+  coursCatalogPromise = (async () => {
+    try {
+      const [mathRes, pcRes] = await Promise.all([
+        fetch(`${COURS_SITE_BASE}data-math.js`, { cache: "force-cache" }),
+        fetch(`${COURS_SITE_BASE}data-pc.js`, { cache: "force-cache" }),
+      ]);
+      if (!mathRes.ok || !pcRes.ok) throw new Error("Catalogue du site éducatif injoignable.");
+      const [mathSrc, pcSrc] = await Promise.all([mathRes.text(), pcRes.text()]);
+      const data = new Function(`${mathSrc}\n${pcSrc}\nreturn { math: MATH_DATA, pc: PC_DATA };`)();
+      if (!data || !data.math || !data.pc) throw new Error("Catalogue du site éducatif illisible.");
+      coursCatalogCache = { data, expiresAt: Date.now() + COURS_CACHE_MS };
+      return data;
+    } catch (e) {
+      const fb = window.BRUNO_COURS_FALLBACK;
+      if (fb && (fb.math || fb.pc)) {
+        coursCatalogCache = { data: fb, expiresAt: Date.now() + 60000 };
+        return fb;
+      }
+      return null;
+    } finally {
+      coursCatalogPromise = null;
+    }
+  })();
+  return coursCatalogPromise;
+}
+
+function coursPageAttachments(lesson, maxPages) {
+  if (!lesson || !lesson.pagesDir) return [];
+  const total = lesson.nbPages || maxPages;
+  const n = Math.min(maxPages, total || maxPages);
+  const out = [];
+  for (let i = 1; i <= n; i++) {
+    out.push({
+      type: "url",
+      name: `${lesson.titre} — p.${i}`,
+      value: `${COURS_SITE_BASE}${lesson.pagesDir}page-${i}.jpg`,
+    });
+  }
+  return out;
+}
+
+function coursRelatedExos(all, lessons, promptTokens, userClass) {
+  const lessonTokens = new Set();
+  lessons.forEach((l) => coursTokenSet(l.titre).forEach((t) => lessonTokens.add(t)));
+  return all
+    .filter((item) => item.kind === "exo" && lessons.some((l) => l.subjectKey === item.subjectKey))
+    .map((item) => {
+      const classOk = !userClass || item.classes.has(userClass)
+        || lessons.some((l) => [...item.classes].some((c) => l.classes.has(c)));
+      let overlap = 0;
+      coursTokenSet(item.titre).forEach((t) => {
+        if (promptTokens.has(t) || lessonTokens.has(t)) overlap++;
+      });
+      return { item, overlap, classOk };
+    })
+    .filter((x) => x.classOk || x.overlap > 0)
+    .sort((a, b) => (b.overlap - a.overlap) || (a.item.titre.localeCompare(b.item.titre)))
+    .slice(0, 3)
+    .map((x) => x.item);
+}
+
+function buildCoursContextNote(plan) {
+  // Mode compact (API par défaut, limite de contexte avec images) : note
+  // courte calibrée pour rester sous la limite serveur avec 2 pages jointes.
+  const compact = !!plan.compact;
+  const lines = [];
+  lines.push("[COURS DU SITE ÉDUCATIF — à utiliser en priorité pour cette demande]");
+  if (plan.mode === "single" && plan.lessons.length === 1) {
+    const l = plan.lessons[0];
+    lines.push(`Matière : ${l.subjectLabel} — Classe : ${l.classe || plan.userClass || "non précisée"}`);
+    lines.push(`Leçon : ${l.titre}`);
+    if (l.contenuText) lines.push(`Contenu du site : ${coursClip(l.contenuText, compact ? 520 : 1500)}`);
+  } else {
+    lines.push(`Demande large (${plan.subjectLabel}${plan.userClass ? " " + plan.userClass : ""}) : leçons du site concernées :`);
+    plan.lessons.forEach((l) => {
+      lines.push(`- ${l.titre} (${l.classe}) : ${coursClip(l.contenuText || l.statement, compact ? 115 : 320)}`);
+    });
+  }
+  if (plan.images.length) {
+    const names = plan.images.map((a) => a.name).join(", ");
+    lines.push(compact
+      ? `Pages jointes : ${names}. Lis-les en priorité, sans inventer ce qui n'y figure pas.`
+      : `Pages scannées du cours jointes en images : ${names}. Lis ces pages et fonde-toi dessus en priorité ; si une information n'est pas visible sur les pages jointes, dis-le au lieu de l'inventer.`);
+  } else if (plan.lessons.length === 1 && plan.lessons[0].pdf) {
+    lines.push(`Ce cours existe en PDF complet sur le site (${plan.lessons[0].pdfLabel || plan.lessons[0].pdf}), mais aucune page n'est jointe ici : appuie-toi sur le contenu ci-dessus.`);
+  }
+  if (!compact && plan.intent === "exercises" && plan.relatedExos.length) {
+    lines.push("Exercices déjà présents sur le site (inspire-toi de leur niveau et de leur style, sans les recopier) : "
+      + plan.relatedExos.map((e) => `« ${e.titre} » (${e.classe}) : ${coursClip(e.statement, 260)}`).join(" | "));
+  }
+  if (plan.intent === "exercises") {
+    if (plan.mode === "single") {
+      lines.push(compact
+        ? "Consigne : crée 4 exercices nouveaux progressifs sur cette leçon, d'après les pages jointes et le contenu ci-dessus. Énoncés d'abord sans réponses, puis corrigé détaillé."
+        : "Consigne : crée 5 exercices NOUVEAUX et progressifs sur cette leçon, en t'inspirant des pages jointes et du contenu ci-dessus (pas de recopie du corrigé du site). Présente d'abord les énoncés numérotés sans réponses, puis une section « Corrigé » détaillée, étape par étape. Varie les types : calculs d'application, utilisation d'une formule ou d'un théorème, petit problème. Adapte-toi au niveau de la classe.");
+    } else {
+      lines.push(compact
+        ? "Consigne : crée 2 exercices nouveaux par leçon ci-dessus, d'après le contenu et les pages jointes. Énoncés numérotés sans réponses, puis corrigé détaillé."
+        : "Consigne : crée un entraînement NOUVEAU à partir du contenu ci-dessus (et des pages jointes s'il y en a) : 2 exercices courts par leçon retenue, du plus simple au plus appliqué. Présente d'abord tous les énoncés numérotés sans réponses, puis une section « Corrigé » détaillée. Termine en proposant de continuer sur une leçon précise ou de refaire un autre entraînement.");
+    }
+  } else if (plan.mode === "single") {
+    lines.push(compact
+      ? "Consigne : explique cette leçon simplement (à quoi ça sert, définitions et formules, méthode, exemple corrigé, pièges), d'après les pages jointes et le contenu ci-dessus. Termine par 3 questions de vérification, réponses à la fin."
+      : "Consigne : explique cette leçon à un élève de cette classe, en t'appuyant d'abord sur le contenu et les pages ci-dessus. Structure claire : 1) à quoi ça sert en une phrase, 2) définitions et formules essentielles, 3) méthode pas à pas, 4) un exemple concret corrigé, 5) les pièges classiques. Termine par 3 questions de vérification (réponses après un séparateur « Réponses » en fin de message). Reste fidèle au contenu du cours : n'invente pas de notion absente des pages jointes.");
+  } else {
+    lines.push("Consigne : présente une vue d'ensemble utile de ces leçons (pour chaque : l'objectif en une phrase et 3 points clés maximum), puis demande à l'élève quelle leçon il veut expliquer en détail ou travailler en exercices. Ne prétends pas avoir lu en entier les PDF dont seules les premières pages sont jointes.");
+  }
+  return lines.join("\n").slice(0, compact ? 760 : COURS_CONTEXT_MAX_CHARS);
+}
+
+async function buildCoursPlan(rawText, opts = {}) {
+  const chatFreeLimit = !!(opts && opts.chatFreeLimit);
+  const text = String(rawText || "").trim();
+  if (text.length < 3) return null;
+  const norm = normalizeCoursText(text);
+  const wantsExercise = /(exercices?|exos?\b|entrain|quiz|interroge|teste[- ]moi)/.test(norm);
+  const wantsExplain = /(explique|explication|lecon|cours|apprend|comprendre|resume|presente|detaille|revision|reviser|revoir)/.test(norm);
+  const mentionsPdf = /(pdf|pages?\b|chapitre|document)/.test(norm);
+  const hasMath = /(mathematiques|mathematique|maths?\b|algebre)/.test(norm);
+  const hasPC = /(physique|chimie)/.test(norm)
+    || /(^| )pc( |$)/.test(" " + norm.replace(/[^a-z0-9]+/g, " ") + " ");
+  const userClass = detectCoursClass(norm);
+  if (!wantsExplain && !wantsExercise && !mentionsPdf && !hasMath && !hasPC && !userClass) return null;
+
+  const catalog = await loadCoursCatalog();
+  if (!catalog) return null;
+  const all = flattenCoursCatalog(catalog);
+  if (!all.length) return null;
+
+  let pool = all.filter((i) => i.kind === "lecon");
+  if (hasMath && !hasPC) pool = pool.filter((i) => i.subjectKey === "math");
+  else if (hasPC && !hasMath) pool = pool.filter((i) => i.subjectKey === "pc");
+  if (!pool.length) return null;
+
+  const promptTokens = coursTokenSet(text);
+  const promptSpace = norm.replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim();
+  const scored = pool.map((item) => {
+    const titleTokens = coursTokenSet(item.titre);
+    let overlap = 0;
+    titleTokens.forEach((t) => { if (promptTokens.has(t)) overlap++; });
+    const titleSpace = normalizeCoursText(item.titre).replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim();
+    const exact = !!titleSpace && promptSpace.includes(titleSpace);
+    let contentOverlap = 0;
+    coursTokenSet(item.contenuText + " " + item.statement).forEach((t) => {
+      if (t.length >= 4 && promptTokens.has(t)) contentOverlap++;
+    });
+    let score = exact ? 14 : overlap * 6;
+    score += Math.min(contentOverlap, 4) * 2;
+    if (userClass) score += item.classes.has(userClass) ? 5 : -5;
+    if (item.pdf && (mentionsPdf || wantsExplain)) score += 2;
+    if (item.subjectKey === "math" && hasMath) score += 2;
+    if (item.subjectKey === "pc" && hasPC) score += 2;
+    return { item, score, overlap, contentOverlap, exact };
+  }).sort((a, b) => (b.score - a.score) || (b.overlap - a.overlap) || (b.contentOverlap - a.contentOverlap));
+
+  if (!scored.length) return null;
+  const top = scored[0];
+  const second = scored[1] || { score: -Infinity, exact: false, overlap: 0, contentOverlap: 0 };
+  const intent = wantsExercise ? "exercises" : "explain";
+  const contentSpecific = top.contentOverlap >= 2
+    || (top.contentOverlap >= 1 && second.contentOverlap < top.contentOverlap);
+  const looksSpecific = top.exact || top.overlap >= 1 || contentSpecific;
+
+  let mode = "single";
+  let lessons = null;
+  if (looksSpecific) {
+    const near = scored.filter((s) => s.score >= top.score - 2 && (s.exact || s.overlap >= 1));
+    if (near.length > 1 && top.score - second.score <= 2 && !(top.exact && !second.exact)) {
+      mode = "broad";
+      lessons = near.slice(0, 4).map((s) => s.item);
+    } else {
+      lessons = [top.item];
+    }
+  } else if ((hasMath || hasPC) && (wantsExplain || wantsExercise || userClass)) {
+    mode = "broad";
+    let candidates = scored
+      .filter((s) => !userClass || s.item.classes.has(userClass))
+      .map((s) => s.item);
+    if (hasMath && !hasPC) candidates = candidates.filter((i) => i.subjectKey === "math");
+    if (hasPC && !hasMath) candidates = candidates.filter((i) => i.subjectKey === "pc");
+    lessons = candidates.slice(0, intent === "exercises" ? 3 : 6);
+    if (!lessons.length) { mode = "single"; lessons = [top.item]; }
+  } else {
+    return null;
+  }
+  if (!lessons.length) return null;
+
+  let images = [];
+  if (mode === "single") {
+    images = coursPageAttachments(lessons[0], intent === "exercises" ? 4 : 3);
+  } else if (intent === "exercises") {
+    for (const l of lessons) {
+      images.push(...coursPageAttachments(l, 1));
+      if (images.length >= 3) break;
+    }
+  } else {
+    for (const l of lessons) {
+      images.push(...coursPageAttachments(l, 1));
+      if (images.length >= MAX_IMAGES_PER_REQUEST) break;
+    }
+  }
+  images = images.slice(0, MAX_IMAGES_PER_REQUEST);
+
+  // API par défaut (chat-free-gpt) : limite de contexte serveur quand des
+  // images sont jointes (vérifié en réel) — leçon précise : 2 pages +
+  // contexte court ; entraînement large : 2 pages + contexte court ;
+  // vue d'ensemble large : pas d'image, contexte complet en texte seul.
+  let compact = false;
+  if (chatFreeLimit) {
+    if (mode === "single") {
+      images = images.slice(0, 2);
+      compact = images.length > 0;
+    } else if (intent === "exercises") {
+      images = images.slice(0, 2);
+      compact = images.length > 0;
+    } else {
+      images = [];
+    }
+  }
+
+  const plan = {
+    intent, mode, lessons, images, userClass, compact,
+    relatedExos: coursRelatedExos(all, lessons, promptTokens, userClass),
+    subjectLabel: lessons[0] ? lessons[0].subjectLabel : (hasPC && !hasMath ? "Physique-Chimie" : "Mathématiques"),
+    note: "",
+  };
+  plan.note = buildCoursContextNote(plan);
+  return plan;
+}
+
+// Petit crochet de test/debug (utilisé par les tests automatisés du dépôt).
+if (typeof window !== "undefined") {
+  window.BrunoCours = { loadCatalog: loadCoursCatalog, buildPlan: buildCoursPlan, flatten: flattenCoursCatalog };
+}
+
 /* ---------- Modèles (liste authentique testée le 2026-09-05) ----------
    ⚠️ L'API historique chat-free-gpt ne fait tourner qu'UN modèle gratuit
    authentique : gpt-5.6-luna (ChatGPT). Les 37 autres noms (gpt-5.x,
@@ -2304,7 +2666,35 @@ async function sendMessage(text, attachments) {
   // Sans nouvelle photo, la DERNIÈRE photo de la conversation est
   // automatiquement renvoyée (mémoire des photos d'exercice) ; la figure
   // construite précédemment est jointe aussi (questions sur la figure).
-  const toSend = resolveSendImages(attachments, conv, { figure: true }).map((a) => ({ ...a }));
+  // AJOUT — Cours Maths/PC du site éducatif : si la demande vise une leçon
+  // ou des exercices du site (et qu'aucune pièce jointe/PDF n'est envoyé),
+  // on retrouve la leçon, on joindra ses premières pages scannées et son
+  // contenu sera injecté dans le texte envoyé (plus bas). Nouveau sujet :
+  // la mémoire photo/figure précédente n'est pas mélangée à ce cours.
+  let coursPlan = null;
+  if (imageMode === "chat" && !(attachments && attachments.length) && !(store.pdfs && store.pdfs.length)) {
+    try {
+      const selForPlan = currentModel();
+      const effForPlan = VISION_MODELS.has(selForPlan) ? selForPlan : visionModel();
+      const planViaChatFree =
+        !UAI_MODELS.has(effForPlan) && !CHATI_MODELS.has(effForPlan) &&
+        !LUMO_MODELS.has(effForPlan) && !MERCURY_MODELS.has(effForPlan) &&
+        !ZENMUX_MODELS.has(effForPlan) && !POE_MODELS.has(effForPlan) &&
+        !BANSOS_MODELS.has(effForPlan) && !FREEMODEL_MODELS.has(effForPlan) &&
+        !GROQ_MODELS.has(effForPlan) && !INFINITY_MODELS.has(effForPlan);
+      coursPlan = await buildCoursPlan(text, { chatFreeLimit: planViaChatFree });
+    } catch (e) { coursPlan = null; }
+    if (coursPlan) {
+      const label = coursPlan.mode === "broad"
+        ? `${coursPlan.subjectLabel} ${coursPlan.userClass || ""}`.trim()
+        : `${coursPlan.subjectLabel} ${coursPlan.lessons[0].classe} — ${coursPlan.lessons[0].titre}`;
+      toast(`📚 Cours du site trouvé : ${label}${coursPlan.images.length ? ` (${coursPlan.images.length} page(s) jointe(s))` : ""}`, "success");
+    }
+  }
+
+  const toSend = (coursPlan && !(attachments && attachments.length))
+    ? coursPlan.images.map((a) => ({ ...a }))
+    : resolveSendImages(attachments, conv, { figure: true }).map((a) => ({ ...a }));
   await fitAttachmentsToBudget(toSend, BODY_BUDGET, BODY_COMBOS, PER_IMAGE_BODY);
 
   // AJOUT — Vision PDF (court document) : les pages du/des document(s) PDF
@@ -2407,6 +2797,15 @@ async function sendMessage(text, attachments) {
     sendText += figNote;
   }
 
+  // AJOUT — Cours Maths/PC : la demande repart de zéro sur la leçon du site
+  // (pas de contexte d'un autre sujet) avec le contenu de la leçon et, le
+  // cas échéant, ses pages scannées jointes comme images ci-dessus.
+  if (coursPlan) {
+    sendText = text.trim() + "\n\n" + coursPlan.note;
+    convCtx = { history: [], reset: true, bansosReset: true };
+    contNote = "📚 cours du site";
+  }
+
   // AJOUT — PDF joint : le texte extrait (dans le navigateur) est ajouté à la
   // demande envoyée à l'API. Le PDF n'est jamais transmis tel quel : la
   // logique texte + images de l'API reste donc inchangée.
@@ -2460,7 +2859,7 @@ async function sendMessage(text, attachments) {
   const userMsg = {
     role: "user",
     text: (imageMode === "gen" ? "🎨 " : imageMode === "edit" ? "🖼️ " : "") + text.trim(),
-    images: [...(attachments || []), ...(visionPdf ? pdfVisionImgs : [])].map((a) => a.value), // nouvelles photos (+ pages PDF si chemin vision)
+    images: [...(attachments || []), ...(visionPdf ? pdfVisionImgs : []), ...(coursPlan ? coursPlan.images : [])].map((a) => a.value), // nouvelles photos (+ pages PDF si chemin vision / pages du cours du site)
     pdfs: (store.pdfs || []).map((d) => ({ name: d.name, pages: d.pages })), // AJOUT : PDF joints (affichage)
     model: imageMode === "gen" ? "🎨 ChatiPro"
       : imageMode === "edit" ? "🖌️ ChatiPro"
