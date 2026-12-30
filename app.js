@@ -227,19 +227,183 @@ async function loadCoursCatalog() {
   return coursCatalogPromise;
 }
 
+function coursPageAttachmentsForPages(lesson, pages) {
+  if (!lesson || !lesson.pagesDir || !Array.isArray(pages)) return [];
+  const total = Number(lesson.nbPages || 0) || 0;
+  const seen = new Set();
+  const out = [];
+  pages.forEach((p) => {
+    const n = Number(p);
+    if (!Number.isInteger(n) || n < 1 || (total > 0 && n > total) || seen.has(n)) return;
+    seen.add(n);
+    out.push({
+      type: "url",
+      name: `${lesson.titre} — page ${n}`,
+      value: `${COURS_SITE_BASE}${lesson.pagesDir}page-${n}.jpg`,
+      page: n,
+      lessonTitre: lesson.titre,
+    });
+  });
+  return out;
+}
+
 function coursPageAttachments(lesson, maxPages) {
   if (!lesson || !lesson.pagesDir) return [];
   const total = lesson.nbPages || maxPages;
   const n = Math.min(maxPages, total || maxPages);
-  const out = [];
-  for (let i = 1; i <= n; i++) {
-    out.push({
-      type: "url",
-      name: `${lesson.titre} — p.${i}`,
-      value: `${COURS_SITE_BASE}${lesson.pagesDir}page-${i}.jpg`,
-    });
+  const pages = [];
+  for (let i = 1; i <= n; i++) pages.push(i);
+  return coursPageAttachmentsForPages(lesson, pages);
+}
+
+/* Pages choisies par l'élève dans sa question : « page 5 », « pages 3 et 4 »,
+   « pages 3 à 5 », « p. 7 », « page suivante/précédente ». Sans mot « page »,
+   aucun chiffre n'est interprété (une classe comme « 3e » ne doit pas être
+   confondue avec une page). */
+function parseCoursPages(rawText) {
+  const norm = normalizeCoursText(rawText || "");
+  const explicit = [];
+  const seen = new Set();
+  const push = (n) => {
+    const v = Number(n);
+    if (Number.isInteger(v) && v >= 1 && v <= 999 && !seen.has(v)) {
+      seen.add(v);
+      explicit.push(v);
+    }
+  };
+  // Intervalles : « pages 3 à 5 », « page 3-5 ».
+  let m;
+  const rangeRe = /\bpages?\s*(\d{1,3})\s*(?:a|-|–|au)\s*(\d{1,3})\b/g;
+  while ((m = rangeRe.exec(norm))) {
+    const a = Number(m[1]), b = Number(m[2]);
+    const step = a <= b ? 1 : -1;
+    for (let v = a; step > 0 ? v <= b : v >= b; v += step) push(v);
   }
-  return out;
+  // Listes : « page 5 », « pages 3 et 4 », « p. 7 », « p7 ».
+  const listRe = /(?:\bpages?\b|\bp\.?)\s*((?:\d{1,3}\s*(?:,|et)\s*)*\d{1,3})/g;
+  while ((m = listRe.exec(norm))) {
+    (String(m[1]).match(/\d{1,3}/g) || []).forEach(push);
+  }
+  const wantsPages = explicit.length > 0
+    || /\bpages?\b/.test(norm)
+    || /\bp\.?\s*\d/.test(norm);
+  let relative = null;
+  if (/pages\s+suivantes|suivantes\s+pages|prochaines?\s+pages/.test(norm)) relative = "next2";
+  else if (/page\s+suivante|suivante/.test(norm) && wantsPages) relative = "next1";
+  else if (/pages\s+precedentes|precedentes\s+pages/.test(norm)) relative = "prev2";
+  else if (/page\s+precedente/.test(norm)) relative = "prev1";
+  return { explicit, relative, wantsPages };
+}
+
+function coursPagesLabel(pages) {
+  const arr = [...new Set((pages || []).map((p) => Number(p)).filter((p) => Number.isInteger(p) && p >= 1))].sort((a, b) => a - b);
+  if (!arr.length) return "";
+  if (arr.length === 1) return `page ${arr[0]}`;
+  const consecutive = arr.every((p, i) => i === 0 || p === arr[i - 1] + 1);
+  if (consecutive && arr.length >= 3) return `pages ${arr[0]} à ${arr[arr.length - 1]}`;
+  return `pages ${arr.slice(0, -1).join(", ")} et ${arr[arr.length - 1]}`;
+}
+
+function coursLessonKey(lesson) {
+  if (!lesson) return "";
+  return `${lesson.subjectKey || ""}|${lesson.titre || ""}|${lesson.classe || ""}`;
+}
+
+function coursLessonToMemory(lesson) {
+  if (!lesson) return null;
+  return {
+    subjectKey: lesson.subjectKey || "",
+    subjectLabel: lesson.subjectLabel || "",
+    niveau: lesson.niveau || "",
+    titre: String(lesson.titre || ""),
+    classe: String(lesson.classe || ""),
+    classes: lesson.classes instanceof Set ? [...lesson.classes] : (Array.isArray(lesson.classes) ? [...lesson.classes] : []),
+    contenuText: String(lesson.contenuText || ""),
+    statement: String(lesson.statement || ""),
+    pdf: lesson.pdf || "",
+    pdfLabel: lesson.pdfLabel || "",
+    pagesDir: lesson.pagesDir || "",
+    nbPages: Number(lesson.nbPages || 0) || 0,
+  };
+}
+
+function coursLessonFromMemory(mem) {
+  if (!mem) return null;
+  return {
+    ...mem,
+    kind: "lecon",
+    classes: new Set(Array.isArray(mem.classes) ? mem.classes : coursClasses(mem.classe || "")),
+  };
+}
+
+function coursMemoryPagesFor(memory, lesson) {
+  if (!memory || !lesson) return [];
+  const key = coursLessonKey(lesson);
+  if (memory.pagesByKey && Array.isArray(memory.pagesByKey[key])) return [...memory.pagesByKey[key]];
+  if (memory.focusKey === key && Array.isArray(memory.pages)) return [...memory.pages];
+  return [];
+}
+
+/* Résout les pages demandées pour une leçon : explicites (« page 5 ») ou
+   relatives (« page suivante » par rapport à la mémoire de la conversation),
+   toujours bornées au nombre de pages du cours. */
+function resolveCoursRequestedPages(lesson, parsed, memory) {
+  if (!lesson || !parsed) return [];
+  const total = Number(lesson.nbPages || 0) || 0;
+  const clamp = (arr) => [...new Set(arr)]
+    .filter((p) => Number.isInteger(p) && p >= 1 && (total === 0 || p <= total));
+  if (Array.isArray(parsed.explicit) && parsed.explicit.length) {
+    return clamp(parsed.explicit);
+  }
+  if (parsed.relative) {
+    const memPages = coursMemoryPagesFor(memory, lesson);
+    const last = memPages.length ? Math.max(...memPages) : 1;
+    if (parsed.relative === "next1") return clamp([last + 1]);
+    if (parsed.relative === "next2") return clamp([last + 1, last + 2]);
+    if (parsed.relative === "prev1") return clamp([last - 1]);
+    if (parsed.relative === "prev2") return clamp([last - 2, last - 1]);
+  }
+  return [];
+}
+
+/* Mémoire de cours de la conversation (sauvegardée avec l'historique) :
+   leçons vues, leçon au centre et pages réellement jointes, pour que les
+   questions suivantes (« explique la page 5 », « et la suivante ? »)
+   repartent du même cours. */
+function coursMemoryFromPlan(plan) {
+  if (!plan || !Array.isArray(plan.lessons) || !plan.lessons.length) return null;
+  const lessons = plan.lessons.map(coursLessonToMemory).filter(Boolean);
+  const pagesByKey = {};
+  (plan.images || []).forEach((a) => {
+    const lesson = plan.lessons.find((l) => l.titre === a.lessonTitre)
+      || (plan.lessons.length === 1 ? plan.lessons[0] : null);
+    if (!lesson || !Number.isInteger(a.page)) return;
+    const key = coursLessonKey(lesson);
+    if (!pagesByKey[key]) pagesByKey[key] = [];
+    if (!pagesByKey[key].includes(a.page)) pagesByKey[key].push(a.page);
+  });
+  const focus = plan.lessons.length === 1 ? plan.lessons[0] : plan.lessons[0];
+  const focusKey = coursLessonKey(focus);
+  return {
+    lessons,
+    focusKey,
+    focusTitre: focus.titre || "",
+    pages: pagesByKey[focusKey] ? [...pagesByKey[focusKey]] : [],
+    pagesByKey,
+    subjectLabel: plan.subjectLabel || (focus && focus.subjectLabel) || "",
+    updatedAt: Date.now(),
+  };
+}
+
+function clearCoursMemory(conv) {
+  if (!conv) return;
+  delete conv.cours;
+  if (typeof conv.lastImageRef === "number" && conv.messages) {
+    const msg = conv.messages[conv.lastImageRef];
+    if (msg && msg.coursPages && msg.coursPages.length) conv.lastImageRef = undefined;
+  }
+  try { saveHistory(); } catch (e) { /* noop */ }
+  if (typeof document !== "undefined" && document.getElementById) renderAttachmentTray();
 }
 
 function coursRelatedExos(all, lessons, promptTokens, userClass) {
@@ -272,18 +436,29 @@ function buildCoursContextNote(plan) {
     const l = plan.lessons[0];
     lines.push(`Matière : ${l.subjectLabel} — Classe : ${l.classe || plan.userClass || "non précisée"}`);
     lines.push(`Leçon : ${l.titre}`);
-    if (l.contenuText) lines.push(`Contenu du site : ${coursClip(l.contenuText, compact ? 520 : 1500)}`);
+    if (l.contenuText) lines.push(`Contenu du site : ${coursClip(l.contenuText, compact ? (plan.focusPageOnly ? 260 : 520) : 1500)}`);
   } else {
     lines.push(`Demande large (${plan.subjectLabel}${plan.userClass ? " " + plan.userClass : ""}) : leçons du site concernées :`);
     plan.lessons.forEach((l) => {
       lines.push(`- ${l.titre} (${l.classe}) : ${coursClip(l.contenuText || l.statement, compact ? 115 : 320)}`);
     });
   }
+  if (plan.requestedPages && plan.requestedPages.length) {
+    lines.push(`Pages demandées par l'élève : ${coursPagesLabel(plan.requestedPages)}.`);
+  }
   if (plan.images.length) {
     const names = plan.images.map((a) => a.name).join(", ");
     lines.push(compact
       ? `Pages jointes : ${names}. Lis-les en priorité, sans inventer ce qui n'y figure pas.`
       : `Pages scannées du cours jointes en images : ${names}. Lis ces pages et fonde-toi dessus en priorité ; si une information n'est pas visible sur les pages jointes, dis-le au lieu de l'inventer.`);
+    if (plan.requestedPages && plan.requestedPages.length && plan.attachedPages
+      && plan.attachedPages.length < plan.requestedPages.length) {
+      lines.push(`Attention : seules ces pages sont jointes ici (${coursPagesLabel(plan.attachedPages)}) ; ne décris pas les autres pages demandées comme si tu les avais lues.`);
+    }
+  } else if (plan.requestedPages && plan.requestedPages.length && plan.lessons.length === 1 && !plan.lessons[0].pagesDir) {
+    lines.push("Aucune page scannée n'existe pour ce cours sur le site : appuie-toi sur le contenu ci-dessus et dis-le si une page précise est demandée.");
+  } else if (plan.requestedPages && plan.requestedPages.length && !plan.images.length && plan.lessons.length === 1 && plan.lessons[0].pagesDir) {
+    lines.push(`La page demandée (${coursPagesLabel(plan.requestedPages)}) n'existe pas dans ce cours${plan.lessons[0].nbPages ? ` (${plan.lessons[0].nbPages} pages)` : ""} : dis-le clairement à l'élève, puis explique la leçon à partir du contenu ci-dessus.`);
   } else if (plan.lessons.length === 1 && plan.lessons[0].pdf) {
     lines.push(`Ce cours existe en PDF complet sur le site (${plan.lessons[0].pdfLabel || plan.lessons[0].pdf}), mais aucune page n'est jointe ici : appuie-toi sur le contenu ci-dessus.`);
   }
@@ -293,18 +468,30 @@ function buildCoursContextNote(plan) {
   }
   if (plan.intent === "exercises") {
     if (plan.mode === "single") {
-      lines.push(compact
-        ? "Consigne : crée 4 exercices nouveaux progressifs sur cette leçon, d'après les pages jointes et le contenu ci-dessus. Énoncés d'abord sans réponses, puis corrigé détaillé."
-        : "Consigne : crée 5 exercices NOUVEAUX et progressifs sur cette leçon, en t'inspirant des pages jointes et du contenu ci-dessus (pas de recopie du corrigé du site). Présente d'abord les énoncés numérotés sans réponses, puis une section « Corrigé » détaillée, étape par étape. Varie les types : calculs d'application, utilisation d'une formule ou d'un théorème, petit problème. Adapte-toi au niveau de la classe.");
+      if (plan.focusPageOnly) {
+        lines.push(compact
+          ? "Consigne : crée 3 exercices nouveaux à partir de la page jointe. Énoncés d'abord sans réponses, puis corrigé détaillé."
+          : "Consigne : crée des exercices NOUVEAUX inspirés de la page jointe (notions et méthodes visibles sur cette page uniquement). Énoncés numérotés sans réponses, puis corrigé détaillé, étape par étape.");
+      } else {
+        lines.push(compact
+          ? "Consigne : crée 4 exercices nouveaux progressifs sur cette leçon, d'après les pages jointes et le contenu ci-dessus. Énoncés d'abord sans réponses, puis corrigé détaillé."
+          : "Consigne : crée 5 exercices NOUVEAUX et progressifs sur cette leçon, en t'inspirant des pages jointes et du contenu ci-dessus (pas de recopie du corrigé du site). Présente d'abord les énoncés numérotés sans réponses, puis une section « Corrigé » détaillée, étape par étape. Varie les types : calculs d'application, utilisation d'une formule ou d'un théorème, petit problème. Adapte-toi au niveau de la classe.");
+      }
     } else {
       lines.push(compact
         ? "Consigne : crée 2 exercices nouveaux par leçon ci-dessus, d'après le contenu et les pages jointes. Énoncés numérotés sans réponses, puis corrigé détaillé."
         : "Consigne : crée un entraînement NOUVEAU à partir du contenu ci-dessus (et des pages jointes s'il y en a) : 2 exercices courts par leçon retenue, du plus simple au plus appliqué. Présente d'abord tous les énoncés numérotés sans réponses, puis une section « Corrigé » détaillée. Termine en proposant de continuer sur une leçon précise ou de refaire un autre entraînement.");
     }
   } else if (plan.mode === "single") {
-    lines.push(compact
-      ? "Consigne : explique cette leçon simplement (à quoi ça sert, définitions et formules, méthode, exemple corrigé, pièges), d'après les pages jointes et le contenu ci-dessus. Termine par 3 questions de vérification, réponses à la fin."
-      : "Consigne : explique cette leçon à un élève de cette classe, en t'appuyant d'abord sur le contenu et les pages ci-dessus. Structure claire : 1) à quoi ça sert en une phrase, 2) définitions et formules essentielles, 3) méthode pas à pas, 4) un exemple concret corrigé, 5) les pièges classiques. Termine par 3 questions de vérification (réponses après un séparateur « Réponses » en fin de message). Reste fidèle au contenu du cours : n'invente pas de notion absente des pages jointes.");
+    if (plan.focusPageOnly) {
+      lines.push(compact
+        ? "Consigne : explique en détail ce qui est écrit sur la page jointe (définitions, formules, exemples), simplement et dans l'ordre de la page. Termine par 2 questions de vérification sur cette page."
+        : "Consigne : explique en détail le contenu de la page jointe, dans l'ordre de la page : ce qui s'y trouve (définitions, propriétés, formules, exemples), comment l'utiliser, puis un exemple concret. Reste fidèle à cette page : n'invente pas de notion absente. Termine par 2 questions de vérification sur cette page, réponses en fin de message.");
+    } else {
+      lines.push(compact
+        ? "Consigne : explique cette leçon simplement (à quoi ça sert, définitions et formules, méthode, exemple corrigé, pièges), d'après les pages jointes et le contenu ci-dessus. Termine par 3 questions de vérification, réponses à la fin."
+        : "Consigne : explique cette leçon à un élève de cette classe, en t'appuyant d'abord sur le contenu et les pages ci-dessus. Structure claire : 1) à quoi ça sert en une phrase, 2) définitions et formules essentielles, 3) méthode pas à pas, 4) un exemple concret corrigé, 5) les pièges classiques. Termine par 3 questions de vérification (réponses après un séparateur « Réponses » en fin de message). Reste fidèle au contenu du cours : n'invente pas de notion absente des pages jointes.");
+    }
   } else {
     lines.push("Consigne : présente une vue d'ensemble utile de ces leçons (pour chaque : l'objectif en une phrase et 3 points clés maximum), puis demande à l'élève quelle leçon il veut expliquer en détail ou travailler en exercices. Ne prétends pas avoir lu en entier les PDF dont seules les premières pages sont jointes.");
   }
@@ -313,6 +500,7 @@ function buildCoursContextNote(plan) {
 
 async function buildCoursPlan(rawText, opts = {}) {
   const chatFreeLimit = !!(opts && opts.chatFreeLimit);
+  const memory = (opts && opts.memory && typeof opts.memory === "object") ? opts.memory : null;
   const text = String(rawText || "").trim();
   if (text.length < 3) return null;
   const norm = normalizeCoursText(text);
@@ -323,11 +511,28 @@ async function buildCoursPlan(rawText, opts = {}) {
   const hasPC = /(physique|chimie)/.test(norm)
     || /(^| )pc( |$)/.test(" " + norm.replace(/[^a-z0-9]+/g, " ") + " ");
   const userClass = detectCoursClass(norm);
-  if (!wantsExplain && !wantsExercise && !mentionsPdf && !hasMath && !hasPC && !userClass) return null;
+  const parsedPages = parseCoursPages(text);
+  const hasPageRequest = parsedPages.explicit.length > 0 || !!parsedPages.relative;
+  const normSpace = " " + norm.replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim() + " ";
+  const hasCourseRef = parsedPages.wantsPages
+    || /(^|\s)(ca|cela|ceci|cette|cet|ces|dessus|suite|encore)(\s|$)/.test(normSpace)
+    || /\b(lecon|cours|chapitre)\b/.test(norm);
+  if (!wantsExplain && !wantsExercise && !mentionsPdf && !hasMath && !hasPC && !userClass && !hasPageRequest && !hasCourseRef) return null;
 
   const catalog = await loadCoursCatalog();
-  if (!catalog) return null;
-  const all = flattenCoursCatalog(catalog);
+  let all = catalog ? flattenCoursCatalog(catalog) : [];
+  // Mémoire de la conversation : leçons déjà vues dans ce fil. Si le
+  // catalogue est disponible, on retrouve les objets complets ; sinon on
+  // réutilise les copies gardées en mémoire (repli hors ligne).
+  let memoryLessons = [];
+  if (memory && Array.isArray(memory.lessons) && memory.lessons.length) {
+    memoryLessons = memory.lessons.map((mem) => {
+      const full = all.find((i) => i.kind === "lecon"
+        && i.subjectKey === mem.subjectKey && i.titre === mem.titre && i.classe === mem.classe);
+      return full || coursLessonFromMemory(mem);
+    }).filter(Boolean);
+    if (!all.length) all = memoryLessons;
+  }
   if (!all.length) return null;
 
   let pool = all.filter((i) => i.kind === "lecon");
@@ -364,16 +569,57 @@ async function buildCoursPlan(rawText, opts = {}) {
     || (top.contentOverlap >= 1 && second.contentOverlap < top.contentOverlap);
   const looksSpecific = top.exact || top.overlap >= 1 || contentSpecific;
 
+  // Suivi dans la même conversation : si l'élève parle d'une page ou du
+  // cours en mémoire (« explique la page 5 », « et la suivante ? ») sans
+  // redonner la matière ou le titre, on reprend la leçon mémorisée.
+  let memoryFocusLesson = null;
+  let useMemoryPlan = false;
+  if (memoryLessons.length && (hasPageRequest || hasCourseRef) && !looksSpecific) {
+    let memPool = memoryLessons;
+    if (hasMath && !hasPC) memPool = memPool.filter((l) => l.subjectKey === "math");
+    else if (hasPC && !hasMath) memPool = memPool.filter((l) => l.subjectKey === "pc");
+    if (memPool.length) {
+      const scoredMem = memPool.map((item) => {
+        const titleTokens = coursTokenSet(item.titre);
+        let overlap = 0;
+        titleTokens.forEach((t) => { if (promptTokens.has(t)) overlap++; });
+        const titleSpace = normalizeCoursText(item.titre).replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim();
+        const exact = !!titleSpace && promptSpace.includes(titleSpace);
+        let contentOverlap = 0;
+        coursTokenSet(item.contenuText + " " + item.statement).forEach((t) => {
+          if (t.length >= 4 && promptTokens.has(t)) contentOverlap++;
+        });
+        return { item, overlap, exact, contentOverlap };
+      }).sort((a, b) => (b.overlap - a.overlap) || (b.contentOverlap - a.contentOverlap));
+      const bestMem = scoredMem[0];
+      if (bestMem && (bestMem.exact || bestMem.overlap >= 1 || bestMem.contentOverlap >= 1)) {
+        memoryFocusLesson = bestMem.item;
+      } else {
+        const focus = memPool.find((l) => coursLessonKey(l) === (memory && memory.focusKey)) || memPool[0];
+        if (focus && (!userClass || focus.classes.has(userClass))) memoryFocusLesson = focus;
+      }
+      useMemoryPlan = !!memoryFocusLesson;
+    }
+  }
+
   let mode = "single";
   let lessons = null;
-  if (looksSpecific) {
+  if (useMemoryPlan) {
+    mode = "single";
+    lessons = [memoryFocusLesson];
+  } else if (looksSpecific) {
     const near = scored.filter((s) => s.score >= top.score - 2 && (s.exact || s.overlap >= 1));
-    if (near.length > 1 && top.score - second.score <= 2 && !(top.exact && !second.exact)) {
+    if (near.length > 1 && top.score - second.score <= 2 && !(top.exact && !second.exact) && !hasPageRequest) {
       mode = "broad";
       lessons = near.slice(0, 4).map((s) => s.item);
     } else {
       lessons = [top.item];
     }
+  } else if (hasPageRequest && (hasMath || hasPC || userClass)) {
+    // Page précise mais leçon non nommée (et pas de mémoire) : travailler
+    // sur la meilleure leçon restante plutôt qu'une vue d'ensemble.
+    mode = "single";
+    lessons = [top.item];
   } else if ((hasMath || hasPC) && (wantsExplain || wantsExercise || userClass)) {
     mode = "broad";
     let candidates = scored
@@ -388,9 +634,32 @@ async function buildCoursPlan(rawText, opts = {}) {
   }
   if (!lessons.length) return null;
 
+  const focusLesson = lessons[0];
+  let requestedPages = [];
+  let focusPageOnly = false;
   let images = [];
   if (mode === "single") {
-    images = coursPageAttachments(lessons[0], intent === "exercises" ? 4 : 3);
+    if (hasPageRequest) {
+      // L'élève a choisi sa page (« page 5 », « pages 3 et 4 », « la
+      // suivante ») : on joint exactement ces pages de la leçon retenue.
+      requestedPages = resolveCoursRequestedPages(focusLesson, parsedPages, memory);
+      if (!requestedPages.length && parsedPages.explicit.length) {
+        // Numéro hors du cours : on le garde dans la note pour le signaler,
+        // mais aucune image inexistante n'est jointe.
+        requestedPages = [...parsedPages.explicit];
+      }
+      focusPageOnly = true;
+      images = coursPageAttachmentsForPages(focusLesson, requestedPages);
+    } else if (useMemoryPlan) {
+      // Question de suivi sur le cours en mémoire : on re-joint les pages
+      // déjà mises en mémoire pour cette leçon.
+      const memPages = coursMemoryPagesFor(memory, focusLesson);
+      images = memPages.length
+        ? coursPageAttachmentsForPages(focusLesson, memPages)
+        : coursPageAttachments(focusLesson, intent === "exercises" ? 4 : 3);
+    } else {
+      images = coursPageAttachments(focusLesson, intent === "exercises" ? 4 : 3);
+    }
   } else if (intent === "exercises") {
     for (const l of lessons) {
       images.push(...coursPageAttachments(l, 1));
@@ -420,9 +689,15 @@ async function buildCoursPlan(rawText, opts = {}) {
       images = [];
     }
   }
+  const attachedPages = images
+    .filter((a) => !a.lessonTitre || a.lessonTitre === focusLesson.titre)
+    .map((a) => a.page)
+    .filter((p) => Number.isInteger(p));
 
   const plan = {
     intent, mode, lessons, images, userClass, compact,
+    requestedPages, attachedPages, focusPageOnly,
+    fromMemory: useMemoryPlan,
     relatedExos: coursRelatedExos(all, lessons, promptTokens, userClass),
     subjectLabel: lessons[0] ? lessons[0].subjectLabel : (hasPC && !hasMath ? "Physique-Chimie" : "Mathématiques"),
     note: "",
@@ -433,7 +708,7 @@ async function buildCoursPlan(rawText, opts = {}) {
 
 // Petit crochet de test/debug (utilisé par les tests automatisés du dépôt).
 if (typeof window !== "undefined") {
-  window.BrunoCours = { loadCatalog: loadCoursCatalog, buildPlan: buildCoursPlan, flatten: flattenCoursCatalog };
+  window.BrunoCours = { loadCatalog: loadCoursCatalog, buildPlan: buildCoursPlan, flatten: flattenCoursCatalog, parsePages: parseCoursPages, memoryFromPlan: coursMemoryFromPlan };
 }
 
 /* ---------- Modèles (liste authentique testée le 2026-09-05) ----------
@@ -1309,6 +1584,19 @@ function msgImagesGrid(images) {
   return `<div class="msg-images ${cls}">${imgs}</div>`;
 }
 
+/* Pages scannées du cours du site : affichées entières (portrait, sans
+   recadrage) avec leur légende « titre — page N », cliquables en plein écran. */
+function msgCoursPagesGrid(pages) {
+  if (!pages || !pages.length) return "";
+  const n = pages.length;
+  const cls = n === 1 ? "grid-1" : n === 2 ? "grid-2" : "grid-3";
+  const figs = pages.slice(0, 12).map((p) => {
+    const label = escapeHtml(p.name || (p.page ? `Page ${p.page}` : "Page du cours"));
+    return `<figure class="cours-page"><img src="${escapeHtml(p.value)}" alt="${label}" loading="lazy" onclick="window.Lumina.openImage(this.src)"><figcaption>${label}</figcaption></figure>`;
+  }).join("");
+  return `<div class="msg-images cours-pages ${cls}">${figs}</div>`;
+}
+
 function renderMessage(m) {
   const role = m.role;
   const msg = el("div", `msg ${role}${m.error ? " error" : ""}`);
@@ -1319,7 +1607,10 @@ function renderMessage(m) {
     bubble.innerHTML = renderMarkdown(m.text);
     renderMath(bubble);
   }
-  if (m.images && m.images.length) bubble.insertAdjacentHTML("beforeend", msgImagesGrid(m.images));
+  // AJOUT — pages du cours du site : grille dédiée avec légendes (les mêmes
+  // images sont aussi dans m.images pour la mémoire de conversation).
+  if (m.coursPages && m.coursPages.length) bubble.insertAdjacentHTML("beforeend", msgCoursPagesGrid(m.coursPages));
+  else if (m.images && m.images.length) bubble.insertAdjacentHTML("beforeend", msgImagesGrid(m.images));
   // AJOUT : PDF joints (affichés comme pièces jointes, sans image)
   if (m.pdfs && m.pdfs.length) bubble.insertAdjacentHTML("beforeend", msgPdfsHtml(m.pdfs));
   if (m.figure && m.figure.svg) bubble.appendChild(buildFigureBlock(m.figure.svg, m.figure.title));
@@ -2433,7 +2724,12 @@ function resolveSendImages(attachments, conv, opts) {
     out.push(...attachments);
   } else if (conv && conv.messages && typeof conv.lastImageRef === "number") {
     const msg = conv.messages[conv.lastImageRef];
-    if (msg && msg.images && msg.images.length) {
+    if (msg && msg.coursPages && msg.coursPages.length) {
+      // Pages du cours du site mises en mémoire : on les renvoie avec leur
+      // vrai nom (« titre — page N ») pour les questions suivantes.
+      out.push(...msg.coursPages.slice(0, MAX_IMAGES_PER_REQUEST)
+        .map((p) => ({ type: "url", name: p.name || "page du cours (mémoire)", value: p.value, page: p.page, lessonTitre: p.titre })));
+    } else if (msg && msg.images && msg.images.length) {
       out.push(...msg.images.slice(0, MAX_IMAGES_PER_REQUEST)
         .map((v) => ({ type: "data", name: "photo (mémoire)", value: v })));
     }
@@ -2450,7 +2746,16 @@ function rememberedImages(conv) {
 }
 
 function clearImageMemory(conv) {
-  if (conv) conv.lastImageRef = undefined;
+  if (conv) {
+    // Si la photo oubliée est en fait une page du cours en mémoire, on
+    // oublie aussi le cours de la conversation.
+    if (typeof conv.lastImageRef === "number" && Array.isArray(conv.messages)) {
+      const msg = conv.messages[conv.lastImageRef];
+      if (msg && msg.coursPages && msg.coursPages.length) delete conv.cours;
+    }
+    conv.lastImageRef = undefined;
+    try { saveHistory(); } catch (e) { /* noop */ }
+  }
   if (typeof document !== "undefined" && typeof document.getElementById === "function") {
     renderAttachmentTray();
   }
@@ -2463,14 +2768,44 @@ function clearFigureMemory(conv) {
   }
 }
 
-/* Pilules « 📷 Exercice en mémoire » / « 📐 Figure en mémoire » dans la
-   barre de saisie (photo et/ou figure renvoyées automatiquement). */
+/* Pilules « 📚 Cours en mémoire » / « 📷 Exercice en mémoire » /
+   « 📐 Figure en mémoire » dans la barre de saisie (éléments renvoyés
+   automatiquement avec les questions suivantes). */
 function renderImageMemoryPill(conv) {
   const tray = $("#attachmentTray");
   if (!tray || !tray.querySelector || !tray.prepend) return;
   tray.querySelectorAll(".attach-chip.memory").forEach((n) => n.remove());
   const mem = rememberedImages(conv);
-  if (mem.length) {
+  const lastMsg = conv && typeof conv.lastImageRef === "number" && Array.isArray(conv.messages)
+    ? conv.messages[conv.lastImageRef] : null;
+  const lastIsCours = !!(lastMsg && lastMsg.coursPages && lastMsg.coursPages.length);
+  // AJOUT — cours du site en mémoire : leçon + pages jointes après la
+  // question de l'utilisateur, réutilisables (« explique la page 5 »…).
+  if (conv && conv.cours) {
+    const chip = el("div", "attach-chip memory cours", "");
+    if (mem.length && lastIsCours) {
+      chip.appendChild(el("img", "", ""));
+      chip.querySelector("img").src = mem[0].value;
+    } else {
+      chip.appendChild(el("span", "ac-name", "📚"));
+    }
+    const focusTitre = conv.cours.focusTitre
+      || (Array.isArray(conv.cours.lessons) && conv.cours.lessons[0] && conv.cours.lessons[0].titre)
+      || "Cours du site";
+    const pages = Array.isArray(conv.cours.pages) ? conv.cours.pages : [];
+    const label = pages.length
+      ? `${focusTitre} — ${coursPagesLabel(pages)} en mémoire`
+      : `${focusTitre} en mémoire`;
+    chip.appendChild(el("span", "ac-name", escapeHtml(label)));
+    chip.title = "Ce cours (et ses pages) sera réutilisé pour vos prochaines questions sur cette leçon, par exemple : « explique la page 5 ».";
+    const rm = el("button", "ac-remove", "✕");
+    rm.setAttribute("aria-label", "Oublier le cours en mémoire");
+    rm.title = "Oublier le cours en mémoire";
+    rm.onclick = () => clearCoursMemory(conv);
+    chip.appendChild(rm);
+    tray.prepend(chip);
+  }
+  if (mem.length && !lastIsCours) {
     const chip = el("div", "attach-chip memory photo", "");
     chip.appendChild(el("img", "", ""));
     chip.querySelector("img").src = mem[0].value;
@@ -2682,13 +3017,16 @@ async function sendMessage(text, attachments) {
         !ZENMUX_MODELS.has(effForPlan) && !POE_MODELS.has(effForPlan) &&
         !BANSOS_MODELS.has(effForPlan) && !FREEMODEL_MODELS.has(effForPlan) &&
         !GROQ_MODELS.has(effForPlan) && !INFINITY_MODELS.has(effForPlan);
-      coursPlan = await buildCoursPlan(text, { chatFreeLimit: planViaChatFree });
+      coursPlan = await buildCoursPlan(text, { chatFreeLimit: planViaChatFree, memory: conv.cours || null });
     } catch (e) { coursPlan = null; }
     if (coursPlan) {
       const label = coursPlan.mode === "broad"
         ? `${coursPlan.subjectLabel} ${coursPlan.userClass || ""}`.trim()
         : `${coursPlan.subjectLabel} ${coursPlan.lessons[0].classe} — ${coursPlan.lessons[0].titre}`;
-      toast(`📚 Cours du site trouvé : ${label}${coursPlan.images.length ? ` (${coursPlan.images.length} page(s) jointe(s))` : ""}`, "success");
+      const pagesDetail = coursPlan.requestedPages && coursPlan.requestedPages.length
+        ? ` — ${coursPagesLabel(coursPlan.requestedPages)}`
+        : "";
+      toast(`📚 Cours du site trouvé : ${label}${pagesDetail}${coursPlan.images.length ? ` (${coursPlan.images.length} page(s) jointe(s), mise(s) en mémoire)` : ""}`, "success");
     }
   }
 
@@ -2860,6 +3198,14 @@ async function sendMessage(text, attachments) {
     role: "user",
     text: (imageMode === "gen" ? "🎨 " : imageMode === "edit" ? "🖼️ " : "") + text.trim(),
     images: [...(attachments || []), ...(visionPdf ? pdfVisionImgs : []), ...(coursPlan ? coursPlan.images : [])].map((a) => a.value), // nouvelles photos (+ pages PDF si chemin vision / pages du cours du site)
+    // AJOUT — pages du cours du site affichées avec légendes et gardées en
+    // mémoire de la conversation (relues par resolveSendImages ensuite).
+    coursPages: coursPlan ? coursPlan.images.map((a) => ({
+      name: a.name,
+      value: a.value,
+      page: Number.isInteger(a.page) ? a.page : null,
+      titre: a.lessonTitre || (coursPlan.lessons[0] && coursPlan.lessons[0].titre) || "",
+    })) : undefined,
     pdfs: (store.pdfs || []).map((d) => ({ name: d.name, pages: d.pages })), // AJOUT : PDF joints (affichage)
     model: imageMode === "gen" ? "🎨 ChatiPro"
       : imageMode === "edit" ? "🖌️ ChatiPro"
@@ -2869,6 +3215,13 @@ async function sendMessage(text, attachments) {
   if (contNote) userMsg.note = contNote;
   conv.messages.push(userMsg);
   if (userMsg.images.length) conv.lastImageRef = conv.messages.length - 1;
+  // AJOUT — mise en mémoire du cours du site dès la question de l'utilisateur :
+  // leçon(s), leçon au centre et pages jointes sont conservées dans la
+  // conversation (sauvegardée) pour les suivis (« page 5 », « la suivante »…).
+  if (coursPlan) {
+    const mem = coursMemoryFromPlan(coursPlan);
+    if (mem) conv.cours = mem;
+  }
   if (!conv.title) conv.title = text.trim().slice(0, 46) || "Conversation";
   conv.model = imageMode !== "chat" ? (store.lastChatModel || DEFAULT_MODEL) : currentModel();
   touchConversation(conv.id);
@@ -2988,10 +3341,16 @@ async function sendMessage(text, attachments) {
         // compléter automatiquement si le backend a coupé la réponse
         // (même modèle que la réponse, y compris pour la vision)
         const { text: fullText, completed } = await completeTruncatedReply(finalData.reply, finalData.model);
+        // AJOUT — l'API renvoie en écho les images envoyées (pages du cours,
+        // photos…) : ne pas les réafficher en double sous la réponse (en
+        // recadrage carré, illisible pour des pages). Seules de vraies
+        // images nouvelles renvoyées par le modèle sont affichées ici.
+        const sentImageValues = new Set(toSend.map((a) => a.value));
+        const newImages = (finalData.images || []).filter((u) => !sentImageValues.has(u));
         const reply = {
           role: "assistant",
           text: fullText || "(réponse vide)",
-          images: finalData.images || undefined,
+          images: newImages.length ? newImages : undefined,
           model: finalData.model || currentModel(),
           time: Date.now(),
           completed,

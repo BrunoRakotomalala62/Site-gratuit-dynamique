@@ -20,7 +20,11 @@ comme images afin que le modèle vision lise le vrai cours. Une demande
 large (« cours de maths 3e ») donne une vue d'ensemble des leçons du niveau.
 Le snapshot `cours-data.js` ne sert que de repli si le site éducatif est
 injoignable ; aucune modification n'est requise quand le catalogue du site
-évolue (chargement direct, cache mémoire de 5 minutes).
+évolue (chargement direct, cache mémoire de 5 minutes). Les pages jointes
+sont affichées dans le chat avec leur légende (« titre — page N ») et mises
+en mémoire dans la conversation (pilule « 📚 … en mémoire ») : l'élève peut
+ensuite demander une page précise — « explique la page 5 », « pages 3 et
+4 », « page suivante » — Bruno joint alors cette page du cours mémorisé.
 
 **AJOUT (Mercury / Inception)** : le groupe *« Mercury · Inception »* propose
 uniquement `mercury-3`, routé vers
