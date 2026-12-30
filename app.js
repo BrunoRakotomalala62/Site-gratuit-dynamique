@@ -2535,7 +2535,13 @@ async function sendMessage(text, attachments) {
         chatArea.appendChild(renderMessage(errMsg));
       }
       setComposerMode("chat");
-      restoreModelAfterImage();
+      // AJOUT : pour PicYep, on CONSERVE le modèle PicYep sélectionné (on ne
+      // restaure pas le modèle de chat précédent). On rafraîchit juste le
+      // pill en bas. La logique ChatiPro (restoreModelAfterImage) n'est pas
+      // touchée — elle s'applique uniquement à la branche ChatiPro plus bas.
+      const modelSel = $("#modelSelect");
+      modelSel.dataset.prevModel = modelSel.value;
+      updateModelPill();
       return; // le bloc finally fait le ménage (sending, historique, scroll…)
     }
 
