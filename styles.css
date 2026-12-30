@@ -562,25 +562,6 @@ button { cursor: pointer; -webkit-tap-highlight-color: transparent; }
 }
 .msg-images.grid-1 img { aspect-ratio: auto; max-height: 420px; object-fit: contain; background: var(--surface-2); }
 .msg-images img:hover { opacity: .9; }
-/* AJOUT — pages scannées du cours du site : portrait entier, sans recadrage,
-   avec légende sous chaque page ; lisibles au clic (plein écran). */
-.msg-images.cours-pages { max-width: 640px; }
-.msg-images.cours-pages figure.cours-page { margin: 0; }
-.msg-images.cours-pages img {
-  aspect-ratio: auto;
-  width: 100%;
-  height: auto;
-  max-height: 560px;
-  object-fit: contain;
-  background: #fff;
-}
-.msg-images.cours-pages.grid-1 img { max-height: 640px; }
-.msg-images.cours-pages figcaption {
-  margin-top: 4px;
-  font-size: 12px;
-  color: var(--text-soft);
-  text-align: center;
-}
 
 .msg-pdfs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .msg-pdf-chip {
@@ -1031,9 +1012,6 @@ button { cursor: pointer; -webkit-tap-highlight-color: transparent; }
   .brand-chip-sub { display: none; }
   .composer { border-radius: 20px; padding: 8px; }
   .msg-images.grid-3, .msg-images.grid-4 { grid-template-columns: 1fr 1fr; }
-  /* Sur mobile, les pages du cours s'affichent en pleine largeur, lisibles. */
-  .msg-images.cours-pages.grid-2, .msg-images.cours-pages.grid-3 { grid-template-columns: 1fr; }
-  .msg-images.cours-pages img { max-height: none; }
 }
 @media (max-width: 440px) {
   .chips .chip:nth-child(n+6) { display: none; }

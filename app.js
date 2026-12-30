@@ -74,643 +74,6 @@ const LANG = "fr";
 const MAX_IMAGES = 4;
 const MAX_IMAGES_PER_REQUEST = 4;
 
-/* ---------- AJOUT — Cours Mathématiques / Physique-Chimie du site éducatif ----------
-   Quand une demande parle d'un cours, d'une leçon ou d'exercices (avec une
-   matière et/ou une classe et/ou un titre de leçon du site éducatif),
-   Bruno retrouve la ou les leçons correspondantes dans les catalogues
-   publics data-math.js / data-pc.js de maths-pc-college-lycee.vercel.app :
-   leur contenu (points clés) est injecté dans la demande et, pour les
-   leçons Mathématiques 3e scannées, les premières pages JPG du site sont
-   jointes comme images (lecture vision par le modèle choisi).
-   Repli : snapshot cours-data.js (window.BRUNO_COURS_FALLBACK) si le site
-   éducatif est injoignable. Le reste du chat est inchangé. */
-const COURS_SITE_BASE = "https://maths-pc-college-lycee.vercel.app/";
-const COURS_CACHE_MS = 5 * 60 * 1000;
-const COURS_CONTEXT_MAX_CHARS = 2600;
-let coursCatalogCache = null; // { data, expiresAt }
-let coursCatalogPromise = null;
-
-function normalizeCoursText(value) {
-  return String(value || "")
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .replace(/[’‘]/g, "'")
-    .toLowerCase();
-}
-
-function coursStem(token) {
-  return token.length > 4 && token.endsWith("s") ? token.slice(0, -1) : token;
-}
-
-const COURS_STOPWORDS = new Set([
-  "les", "des", "une", "aux", "est", "son", "ses", "par", "pour", "sur",
-  "dans", "avec", "sans", "plus", "cours", "lecon", "classe", "exercice",
-  "exercices", "math", "maths", "mathematique", "mathematiques", "physique",
-  "chimie", "page", "pages", "pdf", "chapitre", "site",
-]);
-
-function coursTokenSet(value) {
-  const norm = normalizeCoursText(value).replace(/[^a-z0-9]+/g, " ");
-  const out = new Set();
-  norm.split(/\s+/).forEach((w) => {
-    if (w.length >= 3 && !COURS_STOPWORDS.has(w)) out.add(coursStem(w));
-  });
-  // Abréviations fréquentes des élèves.
-  if (out.has("geo")) out.add("geometrie");
-  if (out.has("proba")) out.add("probabilite");
-  if (out.has("stat") || out.has("stats")) out.add("statistique");
-  return out;
-}
-
-function coursClip(value, max) {
-  const s = String(value || "").replace(/\s+/g, " ").trim();
-  return s.length > max ? s.slice(0, Math.max(0, max - 1)).trim() + "…" : s;
-}
-
-function coursContentText(contenu) {
-  if (!Array.isArray(contenu)) return "";
-  const parts = [];
-  contenu.forEach((block) => {
-    if (!block || typeof block !== "object") return;
-    if (block.h3) parts.push(block.h3);
-    else if (block.p) parts.push(block.p);
-    else if (block.formula) parts.push(block.formula);
-    else if (block.box) parts.push(block.box);
-    else if (Array.isArray(block.list)) parts.push(block.list.join(" ; "));
-  });
-  return parts.join("\n");
-}
-
-function coursClasses(classe) {
-  const norm = normalizeCoursText(classe);
-  const out = new Set(norm.match(/6e|5e|4e|3e|2nde|1re|tle/g) || []);
-  if (/\bterminale\b/.test(norm)) out.add("tle");
-  return out;
-}
-
-function detectCoursClass(norm) {
-  const words = norm.replace(/[^a-z0-9]+/g, " ").split(/\s+/).filter(Boolean);
-  const byWord = {
-    sixieme: "6e", cinquieme: "5e", quatrieme: "4e", troisieme: "3e",
-    seconde: "2nde", premiere: "1re", terminale: "tle",
-  };
-  for (const w of words) if (byWord[w]) return byWord[w];
-  const m = norm.match(/(?:^|[^a-z0-9])(6e|5e|4e|3e|2nde|1re)(?:$|[^a-z0-9])/);
-  return m ? m[1] : null;
-}
-
-function flattenCoursCatalog(catalog) {
-  const items = [];
-  if (!catalog) return items;
-  const subjects = [
-    { key: "math", label: "Mathématiques", data: catalog.math },
-    { key: "pc", label: "Physique-Chimie", data: catalog.pc },
-  ];
-  subjects.forEach((sub) => {
-    if (!sub.data) return;
-    Object.entries(sub.data).forEach(([niveau, section]) => {
-      if (!section) return;
-      ["lecons", "exos", "sujets", "bepc", "bacc"].forEach((kind) => {
-        const arr = Array.isArray(section[kind]) ? section[kind] : [];
-        arr.forEach((entry) => {
-          const statement = [entry.exercice, ...(Array.isArray(entry.questions) ? entry.questions : [])]
-            .filter(Boolean).join(" ");
-          items.push({
-            subjectKey: sub.key,
-            subjectLabel: sub.label,
-            niveau,
-            kind: kind === "lecons" ? "lecon" : (kind === "exos" ? "exo" : kind),
-            titre: String(entry.titre || "Sans titre"),
-            classe: String(entry.classe || ""),
-            classes: coursClasses(entry.classe || ""),
-            contenuText: coursContentText(entry.contenu),
-            statement: coursClip(statement, 1200),
-            pdf: entry.pdf || "",
-            pdfLabel: entry.pdfLabel || "",
-            pagesDir: entry.pagesDir || "",
-            nbPages: Number(entry.nbPages || 0) || 0,
-          });
-        });
-      });
-    });
-  });
-  return items;
-}
-
-async function loadCoursCatalog() {
-  const now = Date.now();
-  if (coursCatalogCache && coursCatalogCache.expiresAt > now) return coursCatalogCache.data;
-  if (coursCatalogPromise) return coursCatalogPromise;
-  coursCatalogPromise = (async () => {
-    try {
-      const [mathRes, pcRes] = await Promise.all([
-        fetch(`${COURS_SITE_BASE}data-math.js`, { cache: "force-cache" }),
-        fetch(`${COURS_SITE_BASE}data-pc.js`, { cache: "force-cache" }),
-      ]);
-      if (!mathRes.ok || !pcRes.ok) throw new Error("Catalogue du site éducatif injoignable.");
-      const [mathSrc, pcSrc] = await Promise.all([mathRes.text(), pcRes.text()]);
-      const data = new Function(`${mathSrc}\n${pcSrc}\nreturn { math: MATH_DATA, pc: PC_DATA };`)();
-      if (!data || !data.math || !data.pc) throw new Error("Catalogue du site éducatif illisible.");
-      coursCatalogCache = { data, expiresAt: Date.now() + COURS_CACHE_MS };
-      return data;
-    } catch (e) {
-      const fb = window.BRUNO_COURS_FALLBACK;
-      if (fb && (fb.math || fb.pc)) {
-        coursCatalogCache = { data: fb, expiresAt: Date.now() + 60000 };
-        return fb;
-      }
-      return null;
-    } finally {
-      coursCatalogPromise = null;
-    }
-  })();
-  return coursCatalogPromise;
-}
-
-function coursPageAttachmentsForPages(lesson, pages) {
-  if (!lesson || !lesson.pagesDir || !Array.isArray(pages)) return [];
-  const total = Number(lesson.nbPages || 0) || 0;
-  const seen = new Set();
-  const out = [];
-  pages.forEach((p) => {
-    const n = Number(p);
-    if (!Number.isInteger(n) || n < 1 || (total > 0 && n > total) || seen.has(n)) return;
-    seen.add(n);
-    out.push({
-      type: "url",
-      name: `${lesson.titre} — page ${n}`,
-      value: `${COURS_SITE_BASE}${lesson.pagesDir}page-${n}.jpg`,
-      page: n,
-      lessonTitre: lesson.titre,
-    });
-  });
-  return out;
-}
-
-function coursPageAttachments(lesson, maxPages) {
-  if (!lesson || !lesson.pagesDir) return [];
-  const total = lesson.nbPages || maxPages;
-  const n = Math.min(maxPages, total || maxPages);
-  const pages = [];
-  for (let i = 1; i <= n; i++) pages.push(i);
-  return coursPageAttachmentsForPages(lesson, pages);
-}
-
-/* Pages choisies par l'élève dans sa question : « page 5 », « pages 3 et 4 »,
-   « pages 3 à 5 », « p. 7 », « page suivante/précédente ». Sans mot « page »,
-   aucun chiffre n'est interprété (une classe comme « 3e » ne doit pas être
-   confondue avec une page). */
-function parseCoursPages(rawText) {
-  const norm = normalizeCoursText(rawText || "");
-  const explicit = [];
-  const seen = new Set();
-  const push = (n) => {
-    const v = Number(n);
-    if (Number.isInteger(v) && v >= 1 && v <= 999 && !seen.has(v)) {
-      seen.add(v);
-      explicit.push(v);
-    }
-  };
-  // Intervalles : « pages 3 à 5 », « page 3-5 ».
-  let m;
-  const rangeRe = /\bpages?\s*(\d{1,3})\s*(?:a|-|–|au)\s*(\d{1,3})\b/g;
-  while ((m = rangeRe.exec(norm))) {
-    const a = Number(m[1]), b = Number(m[2]);
-    const step = a <= b ? 1 : -1;
-    for (let v = a; step > 0 ? v <= b : v >= b; v += step) push(v);
-  }
-  // Listes : « page 5 », « pages 3 et 4 », « p. 7 », « p7 ».
-  const listRe = /(?:\bpages?\b|\bp\.?)\s*((?:\d{1,3}\s*(?:,|et)\s*)*\d{1,3})/g;
-  while ((m = listRe.exec(norm))) {
-    (String(m[1]).match(/\d{1,3}/g) || []).forEach(push);
-  }
-  const wantsPages = explicit.length > 0
-    || /\bpages?\b/.test(norm)
-    || /\bp\.?\s*\d/.test(norm);
-  let relative = null;
-  if (/pages\s+suivantes|suivantes\s+pages|prochaines?\s+pages/.test(norm)) relative = "next2";
-  else if (/page\s+suivante|suivante/.test(norm) && wantsPages) relative = "next1";
-  else if (/pages\s+precedentes|precedentes\s+pages/.test(norm)) relative = "prev2";
-  else if (/page\s+precedente/.test(norm)) relative = "prev1";
-  return { explicit, relative, wantsPages };
-}
-
-function coursPagesLabel(pages) {
-  const arr = [...new Set((pages || []).map((p) => Number(p)).filter((p) => Number.isInteger(p) && p >= 1))].sort((a, b) => a - b);
-  if (!arr.length) return "";
-  if (arr.length === 1) return `page ${arr[0]}`;
-  const consecutive = arr.every((p, i) => i === 0 || p === arr[i - 1] + 1);
-  if (consecutive && arr.length >= 3) return `pages ${arr[0]} à ${arr[arr.length - 1]}`;
-  return `pages ${arr.slice(0, -1).join(", ")} et ${arr[arr.length - 1]}`;
-}
-
-function coursLessonKey(lesson) {
-  if (!lesson) return "";
-  return `${lesson.subjectKey || ""}|${lesson.titre || ""}|${lesson.classe || ""}`;
-}
-
-function coursLessonToMemory(lesson) {
-  if (!lesson) return null;
-  return {
-    subjectKey: lesson.subjectKey || "",
-    subjectLabel: lesson.subjectLabel || "",
-    niveau: lesson.niveau || "",
-    titre: String(lesson.titre || ""),
-    classe: String(lesson.classe || ""),
-    classes: lesson.classes instanceof Set ? [...lesson.classes] : (Array.isArray(lesson.classes) ? [...lesson.classes] : []),
-    contenuText: String(lesson.contenuText || ""),
-    statement: String(lesson.statement || ""),
-    pdf: lesson.pdf || "",
-    pdfLabel: lesson.pdfLabel || "",
-    pagesDir: lesson.pagesDir || "",
-    nbPages: Number(lesson.nbPages || 0) || 0,
-  };
-}
-
-function coursLessonFromMemory(mem) {
-  if (!mem) return null;
-  return {
-    ...mem,
-    kind: "lecon",
-    classes: new Set(Array.isArray(mem.classes) ? mem.classes : coursClasses(mem.classe || "")),
-  };
-}
-
-function coursMemoryPagesFor(memory, lesson) {
-  if (!memory || !lesson) return [];
-  const key = coursLessonKey(lesson);
-  if (memory.pagesByKey && Array.isArray(memory.pagesByKey[key])) return [...memory.pagesByKey[key]];
-  if (memory.focusKey === key && Array.isArray(memory.pages)) return [...memory.pages];
-  return [];
-}
-
-/* Résout les pages demandées pour une leçon : explicites (« page 5 ») ou
-   relatives (« page suivante » par rapport à la mémoire de la conversation),
-   toujours bornées au nombre de pages du cours. */
-function resolveCoursRequestedPages(lesson, parsed, memory) {
-  if (!lesson || !parsed) return [];
-  const total = Number(lesson.nbPages || 0) || 0;
-  const clamp = (arr) => [...new Set(arr)]
-    .filter((p) => Number.isInteger(p) && p >= 1 && (total === 0 || p <= total));
-  if (Array.isArray(parsed.explicit) && parsed.explicit.length) {
-    return clamp(parsed.explicit);
-  }
-  if (parsed.relative) {
-    const memPages = coursMemoryPagesFor(memory, lesson);
-    const last = memPages.length ? Math.max(...memPages) : 1;
-    if (parsed.relative === "next1") return clamp([last + 1]);
-    if (parsed.relative === "next2") return clamp([last + 1, last + 2]);
-    if (parsed.relative === "prev1") return clamp([last - 1]);
-    if (parsed.relative === "prev2") return clamp([last - 2, last - 1]);
-  }
-  return [];
-}
-
-/* Mémoire de cours de la conversation (sauvegardée avec l'historique) :
-   leçons vues, leçon au centre et pages réellement jointes, pour que les
-   questions suivantes (« explique la page 5 », « et la suivante ? »)
-   repartent du même cours. */
-function coursMemoryFromPlan(plan) {
-  if (!plan || !Array.isArray(plan.lessons) || !plan.lessons.length) return null;
-  const lessons = plan.lessons.map(coursLessonToMemory).filter(Boolean);
-  const pagesByKey = {};
-  (plan.images || []).forEach((a) => {
-    const lesson = plan.lessons.find((l) => l.titre === a.lessonTitre)
-      || (plan.lessons.length === 1 ? plan.lessons[0] : null);
-    if (!lesson || !Number.isInteger(a.page)) return;
-    const key = coursLessonKey(lesson);
-    if (!pagesByKey[key]) pagesByKey[key] = [];
-    if (!pagesByKey[key].includes(a.page)) pagesByKey[key].push(a.page);
-  });
-  const focus = plan.lessons.length === 1 ? plan.lessons[0] : plan.lessons[0];
-  const focusKey = coursLessonKey(focus);
-  return {
-    lessons,
-    focusKey,
-    focusTitre: focus.titre || "",
-    pages: pagesByKey[focusKey] ? [...pagesByKey[focusKey]] : [],
-    pagesByKey,
-    subjectLabel: plan.subjectLabel || (focus && focus.subjectLabel) || "",
-    updatedAt: Date.now(),
-  };
-}
-
-function clearCoursMemory(conv) {
-  if (!conv) return;
-  delete conv.cours;
-  if (typeof conv.lastImageRef === "number" && conv.messages) {
-    const msg = conv.messages[conv.lastImageRef];
-    if (msg && msg.coursPages && msg.coursPages.length) conv.lastImageRef = undefined;
-  }
-  try { saveHistory(); } catch (e) { /* noop */ }
-  if (typeof document !== "undefined" && document.getElementById) renderAttachmentTray();
-}
-
-function coursRelatedExos(all, lessons, promptTokens, userClass) {
-  const lessonTokens = new Set();
-  lessons.forEach((l) => coursTokenSet(l.titre).forEach((t) => lessonTokens.add(t)));
-  return all
-    .filter((item) => item.kind === "exo" && lessons.some((l) => l.subjectKey === item.subjectKey))
-    .map((item) => {
-      const classOk = !userClass || item.classes.has(userClass)
-        || lessons.some((l) => [...item.classes].some((c) => l.classes.has(c)));
-      let overlap = 0;
-      coursTokenSet(item.titre).forEach((t) => {
-        if (promptTokens.has(t) || lessonTokens.has(t)) overlap++;
-      });
-      return { item, overlap, classOk };
-    })
-    .filter((x) => x.classOk || x.overlap > 0)
-    .sort((a, b) => (b.overlap - a.overlap) || (a.item.titre.localeCompare(b.item.titre)))
-    .slice(0, 3)
-    .map((x) => x.item);
-}
-
-function buildCoursContextNote(plan) {
-  // Mode compact (API par défaut, limite de contexte avec images) : note
-  // courte calibrée pour rester sous la limite serveur avec 2 pages jointes.
-  const compact = !!plan.compact;
-  const lines = [];
-  lines.push("[COURS DU SITE ÉDUCATIF — à utiliser en priorité pour cette demande]");
-  if (plan.mode === "single" && plan.lessons.length === 1) {
-    const l = plan.lessons[0];
-    lines.push(`Matière : ${l.subjectLabel} — Classe : ${l.classe || plan.userClass || "non précisée"}`);
-    lines.push(`Leçon : ${l.titre}`);
-    if (l.contenuText) lines.push(`Contenu du site : ${coursClip(l.contenuText, compact ? (plan.focusPageOnly ? 260 : 520) : 1500)}`);
-  } else {
-    lines.push(`Demande large (${plan.subjectLabel}${plan.userClass ? " " + plan.userClass : ""}) : leçons du site concernées :`);
-    plan.lessons.forEach((l) => {
-      lines.push(`- ${l.titre} (${l.classe}) : ${coursClip(l.contenuText || l.statement, compact ? 115 : 320)}`);
-    });
-  }
-  if (plan.requestedPages && plan.requestedPages.length) {
-    lines.push(`Pages demandées par l'élève : ${coursPagesLabel(plan.requestedPages)}.`);
-  }
-  if (plan.images.length) {
-    const names = plan.images.map((a) => a.name).join(", ");
-    lines.push(compact
-      ? `Pages jointes : ${names}. Lis-les en priorité, sans inventer ce qui n'y figure pas.`
-      : `Pages scannées du cours jointes en images : ${names}. Lis ces pages et fonde-toi dessus en priorité ; si une information n'est pas visible sur les pages jointes, dis-le au lieu de l'inventer.`);
-    if (plan.requestedPages && plan.requestedPages.length && plan.attachedPages
-      && plan.attachedPages.length < plan.requestedPages.length) {
-      lines.push(`Attention : seules ces pages sont jointes ici (${coursPagesLabel(plan.attachedPages)}) ; ne décris pas les autres pages demandées comme si tu les avais lues.`);
-    }
-  } else if (plan.requestedPages && plan.requestedPages.length && plan.lessons.length === 1 && !plan.lessons[0].pagesDir) {
-    lines.push("Aucune page scannée n'existe pour ce cours sur le site : appuie-toi sur le contenu ci-dessus et dis-le si une page précise est demandée.");
-  } else if (plan.requestedPages && plan.requestedPages.length && !plan.images.length && plan.lessons.length === 1 && plan.lessons[0].pagesDir) {
-    lines.push(`La page demandée (${coursPagesLabel(plan.requestedPages)}) n'existe pas dans ce cours${plan.lessons[0].nbPages ? ` (${plan.lessons[0].nbPages} pages)` : ""} : dis-le clairement à l'élève, puis explique la leçon à partir du contenu ci-dessus.`);
-  } else if (plan.lessons.length === 1 && plan.lessons[0].pdf) {
-    lines.push(`Ce cours existe en PDF complet sur le site (${plan.lessons[0].pdfLabel || plan.lessons[0].pdf}), mais aucune page n'est jointe ici : appuie-toi sur le contenu ci-dessus.`);
-  }
-  if (!compact && plan.intent === "exercises" && plan.relatedExos.length) {
-    lines.push("Exercices déjà présents sur le site (inspire-toi de leur niveau et de leur style, sans les recopier) : "
-      + plan.relatedExos.map((e) => `« ${e.titre} » (${e.classe}) : ${coursClip(e.statement, 260)}`).join(" | "));
-  }
-  if (plan.intent === "exercises") {
-    if (plan.mode === "single") {
-      if (plan.focusPageOnly) {
-        lines.push(compact
-          ? "Consigne : crée 3 exercices nouveaux à partir de la page jointe. Énoncés d'abord sans réponses, puis corrigé détaillé."
-          : "Consigne : crée des exercices NOUVEAUX inspirés de la page jointe (notions et méthodes visibles sur cette page uniquement). Énoncés numérotés sans réponses, puis corrigé détaillé, étape par étape.");
-      } else {
-        lines.push(compact
-          ? "Consigne : crée 4 exercices nouveaux progressifs sur cette leçon, d'après les pages jointes et le contenu ci-dessus. Énoncés d'abord sans réponses, puis corrigé détaillé."
-          : "Consigne : crée 5 exercices NOUVEAUX et progressifs sur cette leçon, en t'inspirant des pages jointes et du contenu ci-dessus (pas de recopie du corrigé du site). Présente d'abord les énoncés numérotés sans réponses, puis une section « Corrigé » détaillée, étape par étape. Varie les types : calculs d'application, utilisation d'une formule ou d'un théorème, petit problème. Adapte-toi au niveau de la classe.");
-      }
-    } else {
-      lines.push(compact
-        ? "Consigne : crée 2 exercices nouveaux par leçon ci-dessus, d'après le contenu et les pages jointes. Énoncés numérotés sans réponses, puis corrigé détaillé."
-        : "Consigne : crée un entraînement NOUVEAU à partir du contenu ci-dessus (et des pages jointes s'il y en a) : 2 exercices courts par leçon retenue, du plus simple au plus appliqué. Présente d'abord tous les énoncés numérotés sans réponses, puis une section « Corrigé » détaillée. Termine en proposant de continuer sur une leçon précise ou de refaire un autre entraînement.");
-    }
-  } else if (plan.mode === "single") {
-    if (plan.focusPageOnly) {
-      lines.push(compact
-        ? "Consigne : explique en détail ce qui est écrit sur la page jointe (définitions, formules, exemples), simplement et dans l'ordre de la page. Termine par 2 questions de vérification sur cette page."
-        : "Consigne : explique en détail le contenu de la page jointe, dans l'ordre de la page : ce qui s'y trouve (définitions, propriétés, formules, exemples), comment l'utiliser, puis un exemple concret. Reste fidèle à cette page : n'invente pas de notion absente. Termine par 2 questions de vérification sur cette page, réponses en fin de message.");
-    } else {
-      lines.push(compact
-        ? "Consigne : explique cette leçon simplement (à quoi ça sert, définitions et formules, méthode, exemple corrigé, pièges), d'après les pages jointes et le contenu ci-dessus. Termine par 3 questions de vérification, réponses à la fin."
-        : "Consigne : explique cette leçon à un élève de cette classe, en t'appuyant d'abord sur le contenu et les pages ci-dessus. Structure claire : 1) à quoi ça sert en une phrase, 2) définitions et formules essentielles, 3) méthode pas à pas, 4) un exemple concret corrigé, 5) les pièges classiques. Termine par 3 questions de vérification (réponses après un séparateur « Réponses » en fin de message). Reste fidèle au contenu du cours : n'invente pas de notion absente des pages jointes.");
-    }
-  } else {
-    lines.push("Consigne : présente une vue d'ensemble utile de ces leçons (pour chaque : l'objectif en une phrase et 3 points clés maximum), puis demande à l'élève quelle leçon il veut expliquer en détail ou travailler en exercices. Ne prétends pas avoir lu en entier les PDF dont seules les premières pages sont jointes.");
-  }
-  return lines.join("\n").slice(0, compact ? 760 : COURS_CONTEXT_MAX_CHARS);
-}
-
-async function buildCoursPlan(rawText, opts = {}) {
-  const chatFreeLimit = !!(opts && opts.chatFreeLimit);
-  const memory = (opts && opts.memory && typeof opts.memory === "object") ? opts.memory : null;
-  const text = String(rawText || "").trim();
-  if (text.length < 3) return null;
-  const norm = normalizeCoursText(text);
-  const wantsExercise = /(exercices?|exos?\b|entrain|quiz|interroge|teste[- ]moi)/.test(norm);
-  const wantsExplain = /(explique|explication|lecon|cours|apprend|comprendre|resume|presente|detaille|revision|reviser|revoir)/.test(norm);
-  const mentionsPdf = /(pdf|pages?\b|chapitre|document)/.test(norm);
-  const hasMath = /(mathematiques|mathematique|maths?\b|algebre)/.test(norm);
-  const hasPC = /(physique|chimie)/.test(norm)
-    || /(^| )pc( |$)/.test(" " + norm.replace(/[^a-z0-9]+/g, " ") + " ");
-  const userClass = detectCoursClass(norm);
-  const parsedPages = parseCoursPages(text);
-  const hasPageRequest = parsedPages.explicit.length > 0 || !!parsedPages.relative;
-  const normSpace = " " + norm.replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim() + " ";
-  const hasCourseRef = parsedPages.wantsPages
-    || /(^|\s)(ca|cela|ceci|cette|cet|ces|dessus|suite|encore)(\s|$)/.test(normSpace)
-    || /\b(lecon|cours|chapitre)\b/.test(norm);
-  if (!wantsExplain && !wantsExercise && !mentionsPdf && !hasMath && !hasPC && !userClass && !hasPageRequest && !hasCourseRef) return null;
-
-  const catalog = await loadCoursCatalog();
-  let all = catalog ? flattenCoursCatalog(catalog) : [];
-  // Mémoire de la conversation : leçons déjà vues dans ce fil. Si le
-  // catalogue est disponible, on retrouve les objets complets ; sinon on
-  // réutilise les copies gardées en mémoire (repli hors ligne).
-  let memoryLessons = [];
-  if (memory && Array.isArray(memory.lessons) && memory.lessons.length) {
-    memoryLessons = memory.lessons.map((mem) => {
-      const full = all.find((i) => i.kind === "lecon"
-        && i.subjectKey === mem.subjectKey && i.titre === mem.titre && i.classe === mem.classe);
-      return full || coursLessonFromMemory(mem);
-    }).filter(Boolean);
-    if (!all.length) all = memoryLessons;
-  }
-  if (!all.length) return null;
-
-  let pool = all.filter((i) => i.kind === "lecon");
-  if (hasMath && !hasPC) pool = pool.filter((i) => i.subjectKey === "math");
-  else if (hasPC && !hasMath) pool = pool.filter((i) => i.subjectKey === "pc");
-  if (!pool.length) return null;
-
-  const promptTokens = coursTokenSet(text);
-  const promptSpace = norm.replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim();
-  const scored = pool.map((item) => {
-    const titleTokens = coursTokenSet(item.titre);
-    let overlap = 0;
-    titleTokens.forEach((t) => { if (promptTokens.has(t)) overlap++; });
-    const titleSpace = normalizeCoursText(item.titre).replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim();
-    const exact = !!titleSpace && promptSpace.includes(titleSpace);
-    let contentOverlap = 0;
-    coursTokenSet(item.contenuText + " " + item.statement).forEach((t) => {
-      if (t.length >= 4 && promptTokens.has(t)) contentOverlap++;
-    });
-    let score = exact ? 14 : overlap * 6;
-    score += Math.min(contentOverlap, 4) * 2;
-    if (userClass) score += item.classes.has(userClass) ? 5 : -5;
-    if (item.pdf && (mentionsPdf || wantsExplain)) score += 2;
-    if (item.subjectKey === "math" && hasMath) score += 2;
-    if (item.subjectKey === "pc" && hasPC) score += 2;
-    return { item, score, overlap, contentOverlap, exact };
-  }).sort((a, b) => (b.score - a.score) || (b.overlap - a.overlap) || (b.contentOverlap - a.contentOverlap));
-
-  if (!scored.length) return null;
-  const top = scored[0];
-  const second = scored[1] || { score: -Infinity, exact: false, overlap: 0, contentOverlap: 0 };
-  const intent = wantsExercise ? "exercises" : "explain";
-  const contentSpecific = top.contentOverlap >= 2
-    || (top.contentOverlap >= 1 && second.contentOverlap < top.contentOverlap);
-  const looksSpecific = top.exact || top.overlap >= 1 || contentSpecific;
-
-  // Suivi dans la même conversation : si l'élève parle d'une page ou du
-  // cours en mémoire (« explique la page 5 », « et la suivante ? ») sans
-  // redonner la matière ou le titre, on reprend la leçon mémorisée.
-  let memoryFocusLesson = null;
-  let useMemoryPlan = false;
-  if (memoryLessons.length && (hasPageRequest || hasCourseRef) && !looksSpecific) {
-    let memPool = memoryLessons;
-    if (hasMath && !hasPC) memPool = memPool.filter((l) => l.subjectKey === "math");
-    else if (hasPC && !hasMath) memPool = memPool.filter((l) => l.subjectKey === "pc");
-    if (memPool.length) {
-      const scoredMem = memPool.map((item) => {
-        const titleTokens = coursTokenSet(item.titre);
-        let overlap = 0;
-        titleTokens.forEach((t) => { if (promptTokens.has(t)) overlap++; });
-        const titleSpace = normalizeCoursText(item.titre).replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim();
-        const exact = !!titleSpace && promptSpace.includes(titleSpace);
-        let contentOverlap = 0;
-        coursTokenSet(item.contenuText + " " + item.statement).forEach((t) => {
-          if (t.length >= 4 && promptTokens.has(t)) contentOverlap++;
-        });
-        return { item, overlap, exact, contentOverlap };
-      }).sort((a, b) => (b.overlap - a.overlap) || (b.contentOverlap - a.contentOverlap));
-      const bestMem = scoredMem[0];
-      if (bestMem && (bestMem.exact || bestMem.overlap >= 1 || bestMem.contentOverlap >= 1)) {
-        memoryFocusLesson = bestMem.item;
-      } else {
-        const focus = memPool.find((l) => coursLessonKey(l) === (memory && memory.focusKey)) || memPool[0];
-        if (focus && (!userClass || focus.classes.has(userClass))) memoryFocusLesson = focus;
-      }
-      useMemoryPlan = !!memoryFocusLesson;
-    }
-  }
-
-  let mode = "single";
-  let lessons = null;
-  if (useMemoryPlan) {
-    mode = "single";
-    lessons = [memoryFocusLesson];
-  } else if (looksSpecific) {
-    const near = scored.filter((s) => s.score >= top.score - 2 && (s.exact || s.overlap >= 1));
-    if (near.length > 1 && top.score - second.score <= 2 && !(top.exact && !second.exact) && !hasPageRequest) {
-      mode = "broad";
-      lessons = near.slice(0, 4).map((s) => s.item);
-    } else {
-      lessons = [top.item];
-    }
-  } else if (hasPageRequest && (hasMath || hasPC || userClass)) {
-    // Page précise mais leçon non nommée (et pas de mémoire) : travailler
-    // sur la meilleure leçon restante plutôt qu'une vue d'ensemble.
-    mode = "single";
-    lessons = [top.item];
-  } else if ((hasMath || hasPC) && (wantsExplain || wantsExercise || userClass)) {
-    mode = "broad";
-    let candidates = scored
-      .filter((s) => !userClass || s.item.classes.has(userClass))
-      .map((s) => s.item);
-    if (hasMath && !hasPC) candidates = candidates.filter((i) => i.subjectKey === "math");
-    if (hasPC && !hasMath) candidates = candidates.filter((i) => i.subjectKey === "pc");
-    lessons = candidates.slice(0, intent === "exercises" ? 3 : 6);
-    if (!lessons.length) { mode = "single"; lessons = [top.item]; }
-  } else {
-    return null;
-  }
-  if (!lessons.length) return null;
-
-  const focusLesson = lessons[0];
-  let requestedPages = [];
-  let focusPageOnly = false;
-  let images = [];
-  if (mode === "single") {
-    if (hasPageRequest) {
-      // L'élève a choisi sa page (« page 5 », « pages 3 et 4 », « la
-      // suivante ») : on joint exactement ces pages de la leçon retenue.
-      requestedPages = resolveCoursRequestedPages(focusLesson, parsedPages, memory);
-      if (!requestedPages.length && parsedPages.explicit.length) {
-        // Numéro hors du cours : on le garde dans la note pour le signaler,
-        // mais aucune image inexistante n'est jointe.
-        requestedPages = [...parsedPages.explicit];
-      }
-      focusPageOnly = true;
-      images = coursPageAttachmentsForPages(focusLesson, requestedPages);
-    } else if (useMemoryPlan) {
-      // Question de suivi sur le cours en mémoire : on re-joint les pages
-      // déjà mises en mémoire pour cette leçon.
-      const memPages = coursMemoryPagesFor(memory, focusLesson);
-      images = memPages.length
-        ? coursPageAttachmentsForPages(focusLesson, memPages)
-        : coursPageAttachments(focusLesson, intent === "exercises" ? 4 : 3);
-    } else {
-      images = coursPageAttachments(focusLesson, intent === "exercises" ? 4 : 3);
-    }
-  } else if (intent === "exercises") {
-    for (const l of lessons) {
-      images.push(...coursPageAttachments(l, 1));
-      if (images.length >= 3) break;
-    }
-  } else {
-    for (const l of lessons) {
-      images.push(...coursPageAttachments(l, 1));
-      if (images.length >= MAX_IMAGES_PER_REQUEST) break;
-    }
-  }
-  images = images.slice(0, MAX_IMAGES_PER_REQUEST);
-
-  // API par défaut (chat-free-gpt) : limite de contexte serveur quand des
-  // images sont jointes (vérifié en réel) — leçon précise : 2 pages +
-  // contexte court ; entraînement large : 2 pages + contexte court ;
-  // vue d'ensemble large : pas d'image, contexte complet en texte seul.
-  let compact = false;
-  if (chatFreeLimit) {
-    if (mode === "single") {
-      images = images.slice(0, 2);
-      compact = images.length > 0;
-    } else if (intent === "exercises") {
-      images = images.slice(0, 2);
-      compact = images.length > 0;
-    } else {
-      images = [];
-    }
-  }
-  const attachedPages = images
-    .filter((a) => !a.lessonTitre || a.lessonTitre === focusLesson.titre)
-    .map((a) => a.page)
-    .filter((p) => Number.isInteger(p));
-
-  const plan = {
-    intent, mode, lessons, images, userClass, compact,
-    requestedPages, attachedPages, focusPageOnly,
-    fromMemory: useMemoryPlan,
-    relatedExos: coursRelatedExos(all, lessons, promptTokens, userClass),
-    subjectLabel: lessons[0] ? lessons[0].subjectLabel : (hasPC && !hasMath ? "Physique-Chimie" : "Mathématiques"),
-    note: "",
-  };
-  plan.note = buildCoursContextNote(plan);
-  return plan;
-}
-
-// Petit crochet de test/debug (utilisé par les tests automatisés du dépôt).
-if (typeof window !== "undefined") {
-  window.BrunoCours = { loadCatalog: loadCoursCatalog, buildPlan: buildCoursPlan, flatten: flattenCoursCatalog, parsePages: parseCoursPages, memoryFromPlan: coursMemoryFromPlan };
-}
-
 /* ---------- Modèles (liste authentique testée le 2026-09-05) ----------
    ⚠️ L'API historique chat-free-gpt ne fait tourner qu'UN modèle gratuit
    authentique : gpt-5.6-luna (ChatGPT). Les 37 autres noms (gpt-5.x,
@@ -1584,19 +947,6 @@ function msgImagesGrid(images) {
   return `<div class="msg-images ${cls}">${imgs}</div>`;
 }
 
-/* Pages scannées du cours du site : affichées entières (portrait, sans
-   recadrage) avec leur légende « titre — page N », cliquables en plein écran. */
-function msgCoursPagesGrid(pages) {
-  if (!pages || !pages.length) return "";
-  const n = pages.length;
-  const cls = n === 1 ? "grid-1" : n === 2 ? "grid-2" : "grid-3";
-  const figs = pages.slice(0, 12).map((p) => {
-    const label = escapeHtml(p.name || (p.page ? `Page ${p.page}` : "Page du cours"));
-    return `<figure class="cours-page"><img src="${escapeHtml(p.value)}" alt="${label}" loading="lazy" onclick="window.Lumina.openImage(this.src)"><figcaption>${label}</figcaption></figure>`;
-  }).join("");
-  return `<div class="msg-images cours-pages ${cls}">${figs}</div>`;
-}
-
 function renderMessage(m) {
   const role = m.role;
   const msg = el("div", `msg ${role}${m.error ? " error" : ""}`);
@@ -1607,10 +957,7 @@ function renderMessage(m) {
     bubble.innerHTML = renderMarkdown(m.text);
     renderMath(bubble);
   }
-  // AJOUT — pages du cours du site : grille dédiée avec légendes (les mêmes
-  // images sont aussi dans m.images pour la mémoire de conversation).
-  if (m.coursPages && m.coursPages.length) bubble.insertAdjacentHTML("beforeend", msgCoursPagesGrid(m.coursPages));
-  else if (m.images && m.images.length) bubble.insertAdjacentHTML("beforeend", msgImagesGrid(m.images));
+  if (m.images && m.images.length) bubble.insertAdjacentHTML("beforeend", msgImagesGrid(m.images));
   // AJOUT : PDF joints (affichés comme pièces jointes, sans image)
   if (m.pdfs && m.pdfs.length) bubble.insertAdjacentHTML("beforeend", msgPdfsHtml(m.pdfs));
   if (m.figure && m.figure.svg) bubble.appendChild(buildFigureBlock(m.figure.svg, m.figure.title));
@@ -2724,12 +2071,7 @@ function resolveSendImages(attachments, conv, opts) {
     out.push(...attachments);
   } else if (conv && conv.messages && typeof conv.lastImageRef === "number") {
     const msg = conv.messages[conv.lastImageRef];
-    if (msg && msg.coursPages && msg.coursPages.length) {
-      // Pages du cours du site mises en mémoire : on les renvoie avec leur
-      // vrai nom (« titre — page N ») pour les questions suivantes.
-      out.push(...msg.coursPages.slice(0, MAX_IMAGES_PER_REQUEST)
-        .map((p) => ({ type: "url", name: p.name || "page du cours (mémoire)", value: p.value, page: p.page, lessonTitre: p.titre })));
-    } else if (msg && msg.images && msg.images.length) {
+    if (msg && msg.images && msg.images.length) {
       out.push(...msg.images.slice(0, MAX_IMAGES_PER_REQUEST)
         .map((v) => ({ type: "data", name: "photo (mémoire)", value: v })));
     }
@@ -2746,16 +2088,7 @@ function rememberedImages(conv) {
 }
 
 function clearImageMemory(conv) {
-  if (conv) {
-    // Si la photo oubliée est en fait une page du cours en mémoire, on
-    // oublie aussi le cours de la conversation.
-    if (typeof conv.lastImageRef === "number" && Array.isArray(conv.messages)) {
-      const msg = conv.messages[conv.lastImageRef];
-      if (msg && msg.coursPages && msg.coursPages.length) delete conv.cours;
-    }
-    conv.lastImageRef = undefined;
-    try { saveHistory(); } catch (e) { /* noop */ }
-  }
+  if (conv) conv.lastImageRef = undefined;
   if (typeof document !== "undefined" && typeof document.getElementById === "function") {
     renderAttachmentTray();
   }
@@ -2768,44 +2101,14 @@ function clearFigureMemory(conv) {
   }
 }
 
-/* Pilules « 📚 Cours en mémoire » / « 📷 Exercice en mémoire » /
-   « 📐 Figure en mémoire » dans la barre de saisie (éléments renvoyés
-   automatiquement avec les questions suivantes). */
+/* Pilules « 📷 Exercice en mémoire » / « 📐 Figure en mémoire » dans la
+   barre de saisie (photo et/ou figure renvoyées automatiquement). */
 function renderImageMemoryPill(conv) {
   const tray = $("#attachmentTray");
   if (!tray || !tray.querySelector || !tray.prepend) return;
   tray.querySelectorAll(".attach-chip.memory").forEach((n) => n.remove());
   const mem = rememberedImages(conv);
-  const lastMsg = conv && typeof conv.lastImageRef === "number" && Array.isArray(conv.messages)
-    ? conv.messages[conv.lastImageRef] : null;
-  const lastIsCours = !!(lastMsg && lastMsg.coursPages && lastMsg.coursPages.length);
-  // AJOUT — cours du site en mémoire : leçon + pages jointes après la
-  // question de l'utilisateur, réutilisables (« explique la page 5 »…).
-  if (conv && conv.cours) {
-    const chip = el("div", "attach-chip memory cours", "");
-    if (mem.length && lastIsCours) {
-      chip.appendChild(el("img", "", ""));
-      chip.querySelector("img").src = mem[0].value;
-    } else {
-      chip.appendChild(el("span", "ac-name", "📚"));
-    }
-    const focusTitre = conv.cours.focusTitre
-      || (Array.isArray(conv.cours.lessons) && conv.cours.lessons[0] && conv.cours.lessons[0].titre)
-      || "Cours du site";
-    const pages = Array.isArray(conv.cours.pages) ? conv.cours.pages : [];
-    const label = pages.length
-      ? `${focusTitre} — ${coursPagesLabel(pages)} en mémoire`
-      : `${focusTitre} en mémoire`;
-    chip.appendChild(el("span", "ac-name", escapeHtml(label)));
-    chip.title = "Ce cours (et ses pages) sera réutilisé pour vos prochaines questions sur cette leçon, par exemple : « explique la page 5 ».";
-    const rm = el("button", "ac-remove", "✕");
-    rm.setAttribute("aria-label", "Oublier le cours en mémoire");
-    rm.title = "Oublier le cours en mémoire";
-    rm.onclick = () => clearCoursMemory(conv);
-    chip.appendChild(rm);
-    tray.prepend(chip);
-  }
-  if (mem.length && !lastIsCours) {
+  if (mem.length) {
     const chip = el("div", "attach-chip memory photo", "");
     chip.appendChild(el("img", "", ""));
     chip.querySelector("img").src = mem[0].value;
@@ -3001,38 +2304,7 @@ async function sendMessage(text, attachments) {
   // Sans nouvelle photo, la DERNIÈRE photo de la conversation est
   // automatiquement renvoyée (mémoire des photos d'exercice) ; la figure
   // construite précédemment est jointe aussi (questions sur la figure).
-  // AJOUT — Cours Maths/PC du site éducatif : si la demande vise une leçon
-  // ou des exercices du site (et qu'aucune pièce jointe/PDF n'est envoyé),
-  // on retrouve la leçon, on joindra ses premières pages scannées et son
-  // contenu sera injecté dans le texte envoyé (plus bas). Nouveau sujet :
-  // la mémoire photo/figure précédente n'est pas mélangée à ce cours.
-  let coursPlan = null;
-  if (imageMode === "chat" && !(attachments && attachments.length) && !(store.pdfs && store.pdfs.length)) {
-    try {
-      const selForPlan = currentModel();
-      const effForPlan = VISION_MODELS.has(selForPlan) ? selForPlan : visionModel();
-      const planViaChatFree =
-        !UAI_MODELS.has(effForPlan) && !CHATI_MODELS.has(effForPlan) &&
-        !LUMO_MODELS.has(effForPlan) && !MERCURY_MODELS.has(effForPlan) &&
-        !ZENMUX_MODELS.has(effForPlan) && !POE_MODELS.has(effForPlan) &&
-        !BANSOS_MODELS.has(effForPlan) && !FREEMODEL_MODELS.has(effForPlan) &&
-        !GROQ_MODELS.has(effForPlan) && !INFINITY_MODELS.has(effForPlan);
-      coursPlan = await buildCoursPlan(text, { chatFreeLimit: planViaChatFree, memory: conv.cours || null });
-    } catch (e) { coursPlan = null; }
-    if (coursPlan) {
-      const label = coursPlan.mode === "broad"
-        ? `${coursPlan.subjectLabel} ${coursPlan.userClass || ""}`.trim()
-        : `${coursPlan.subjectLabel} ${coursPlan.lessons[0].classe} — ${coursPlan.lessons[0].titre}`;
-      const pagesDetail = coursPlan.requestedPages && coursPlan.requestedPages.length
-        ? ` — ${coursPagesLabel(coursPlan.requestedPages)}`
-        : "";
-      toast(`📚 Cours du site trouvé : ${label}${pagesDetail}${coursPlan.images.length ? ` (${coursPlan.images.length} page(s) jointe(s), mise(s) en mémoire)` : ""}`, "success");
-    }
-  }
-
-  const toSend = (coursPlan && !(attachments && attachments.length))
-    ? coursPlan.images.map((a) => ({ ...a }))
-    : resolveSendImages(attachments, conv, { figure: true }).map((a) => ({ ...a }));
+  const toSend = resolveSendImages(attachments, conv, { figure: true }).map((a) => ({ ...a }));
   await fitAttachmentsToBudget(toSend, BODY_BUDGET, BODY_COMBOS, PER_IMAGE_BODY);
 
   // AJOUT — Vision PDF (court document) : les pages du/des document(s) PDF
@@ -3135,15 +2407,6 @@ async function sendMessage(text, attachments) {
     sendText += figNote;
   }
 
-  // AJOUT — Cours Maths/PC : la demande repart de zéro sur la leçon du site
-  // (pas de contexte d'un autre sujet) avec le contenu de la leçon et, le
-  // cas échéant, ses pages scannées jointes comme images ci-dessus.
-  if (coursPlan) {
-    sendText = text.trim() + "\n\n" + coursPlan.note;
-    convCtx = { history: [], reset: true, bansosReset: true };
-    contNote = "📚 cours du site";
-  }
-
   // AJOUT — PDF joint : le texte extrait (dans le navigateur) est ajouté à la
   // demande envoyée à l'API. Le PDF n'est jamais transmis tel quel : la
   // logique texte + images de l'API reste donc inchangée.
@@ -3197,15 +2460,7 @@ async function sendMessage(text, attachments) {
   const userMsg = {
     role: "user",
     text: (imageMode === "gen" ? "🎨 " : imageMode === "edit" ? "🖼️ " : "") + text.trim(),
-    images: [...(attachments || []), ...(visionPdf ? pdfVisionImgs : []), ...(coursPlan ? coursPlan.images : [])].map((a) => a.value), // nouvelles photos (+ pages PDF si chemin vision / pages du cours du site)
-    // AJOUT — pages du cours du site affichées avec légendes et gardées en
-    // mémoire de la conversation (relues par resolveSendImages ensuite).
-    coursPages: coursPlan ? coursPlan.images.map((a) => ({
-      name: a.name,
-      value: a.value,
-      page: Number.isInteger(a.page) ? a.page : null,
-      titre: a.lessonTitre || (coursPlan.lessons[0] && coursPlan.lessons[0].titre) || "",
-    })) : undefined,
+    images: [...(attachments || []), ...(visionPdf ? pdfVisionImgs : [])].map((a) => a.value), // nouvelles photos (+ pages PDF si chemin vision)
     pdfs: (store.pdfs || []).map((d) => ({ name: d.name, pages: d.pages })), // AJOUT : PDF joints (affichage)
     model: imageMode === "gen" ? "🎨 ChatiPro"
       : imageMode === "edit" ? "🖌️ ChatiPro"
@@ -3215,13 +2470,6 @@ async function sendMessage(text, attachments) {
   if (contNote) userMsg.note = contNote;
   conv.messages.push(userMsg);
   if (userMsg.images.length) conv.lastImageRef = conv.messages.length - 1;
-  // AJOUT — mise en mémoire du cours du site dès la question de l'utilisateur :
-  // leçon(s), leçon au centre et pages jointes sont conservées dans la
-  // conversation (sauvegardée) pour les suivis (« page 5 », « la suivante »…).
-  if (coursPlan) {
-    const mem = coursMemoryFromPlan(coursPlan);
-    if (mem) conv.cours = mem;
-  }
   if (!conv.title) conv.title = text.trim().slice(0, 46) || "Conversation";
   conv.model = imageMode !== "chat" ? (store.lastChatModel || DEFAULT_MODEL) : currentModel();
   touchConversation(conv.id);
@@ -3341,16 +2589,10 @@ async function sendMessage(text, attachments) {
         // compléter automatiquement si le backend a coupé la réponse
         // (même modèle que la réponse, y compris pour la vision)
         const { text: fullText, completed } = await completeTruncatedReply(finalData.reply, finalData.model);
-        // AJOUT — l'API renvoie en écho les images envoyées (pages du cours,
-        // photos…) : ne pas les réafficher en double sous la réponse (en
-        // recadrage carré, illisible pour des pages). Seules de vraies
-        // images nouvelles renvoyées par le modèle sont affichées ici.
-        const sentImageValues = new Set(toSend.map((a) => a.value));
-        const newImages = (finalData.images || []).filter((u) => !sentImageValues.has(u));
         const reply = {
           role: "assistant",
           text: fullText || "(réponse vide)",
-          images: newImages.length ? newImages : undefined,
+          images: finalData.images || undefined,
           model: finalData.model || currentModel(),
           time: Date.now(),
           completed,
